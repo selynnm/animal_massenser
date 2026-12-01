@@ -135,8 +135,8 @@ async function drawMap() {
           left -= covered
         }
       }
-      const animalMoving = mail.state === 'animal' && !mail.resting
-      if (!animalMoving && mail.state !== 'stranded' && mail.state !== 'delivered') continue
+      const animalDelivering = mail.state === 'animal'
+      if (!animalDelivering && mail.state !== 'stranded' && mail.state !== 'delivered') continue
       if (!point) continue
       const marker = animalLayer.append('g').attr('class', 'animal-marker')
         .attr('transform', 'translate(' + point[0] + ',' + point[1] + ')')
