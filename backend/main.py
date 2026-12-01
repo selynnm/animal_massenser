@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engine import ANIMALS, CITIES, DEMO, TRANSFER, advance, create, distance, drop_letter, position, progress, recruit, routes, split_path, start
+from engine import ANIMALS, CITIES, DEMO, ROUTE_IDS, TRANSFER, advance, create, distance, drop_letter, position, progress, recruit, routes, split_path, start
 
 ROOT = Path(__file__).resolve().parent
 
@@ -274,6 +274,8 @@ def snapshot(m, now):
     public.update(position=pos, resting=resting, eta=eta, progress=min(1, percent),
                   origin_label=region_name(m["origin"]), target_label=region_name(m["target"]),
                   virtual=any(leg.get("virtual") for leg in m["legs"]),
+                  originPosition=m["events"][0]["location"] if m.get("events") else m["legs"][0]["path"][0],
+                  targetPosition=m["legs"][-1]["path"][-1],
                   animal=ANIMALS[current["species"]]["name"],
                   remaining=[leg["path"] for leg in m["legs"][m["index"]:] if state not in {"delivered", "discarded"}],
                   remainingSpecies=[ANIMALS[leg["species"]]["name"] for leg in m["legs"][m["index"]:] if state not in {"delivered", "discarded"}])
@@ -288,8 +290,7 @@ class Profile(BaseModel):
 class Letter(BaseModel):
     recipient: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
     body: str = Field(min_length=1, max_length=1500, pattern=r"(?s).*\S.*")
-    route: Literal["direct", "relay", "direct_chipmunk", "direct_leopardcat",
-                   "direct_raccoon", "direct_otter"]
+    route: Literal[ROUTE_IDS]
     speed: Literal[1, 3600] = 1
     parent: str | None = Field(default=None, max_length=32, pattern=r"^[a-f0-9]{32}$")
     origin_point: tuple[float, float] | None = None

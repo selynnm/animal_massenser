@@ -2,13 +2,7 @@ import { fixedMap } from './fixed-map.js'
 import { createMailbox } from './mailbox.js'
 import { createCollections } from './collections.js'
 
-const animalImages = {
-  까치: '../images/magpie.png', 고라니: '../images/waterdeer.png',
-  다람쥐: '../low-poly/assets/chipmunk-hd.png', 삵: '../low-poly/assets/leopardcat-hd.png',
-  너구리: '../images/raccoon.png', 수달: '../images/otter.png',
-}
-const speciesByName = { 까치: 'magpie', 고라니: 'waterdeer', 다람쥐: 'chipmunk',
-  삵: 'leopardcat', 너구리: 'raccoon', 수달: 'otter' }
+import { animalImages, speciesByName } from './directory.js'
 const place = code => ({ seoul: '서울', daejeon: '대전', busan: '부산' })[code] || code
 const when = value => value ? new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul' }).format(new Date(value * 1000)) : '미정'
 const stateLabel = mail => ({
@@ -32,6 +26,7 @@ async function drawMap() {
   const svg = d3.select('#map')
   const { projection, viewport, focus, showWorld } = await fixedMap(svg)
   const routeLayer = viewport.append('g')
+  const endpointLayer = viewport.append('g').attr('class', 'route-endpoints').attr('aria-hidden', 'true')
   const animalLayer = viewport.append('g')
   const sheet = document.getElementById('sheet')
   const shade = document.getElementById('shade')
@@ -83,9 +78,16 @@ async function drawMap() {
   function paint() {
     routeLayer.selectAll('*').remove()
     animalLayer.selectAll('*').remove()
+    const endpoints = []
     for (const [index, mail] of deliveries.entries()) {
       if (mail.state === 'discarded') continue
-      const color = index % 2 ? '#f28aff' : '#dbff38'
+      const color = index % 2 ? 'var(--route-pink)' : 'var(--route-lime)'
+      if (mail.state !== 'delivered' && mail.originPosition) {
+        endpoints.push({ id: mail.id + '-origin', point: mail.originPosition, color, destination: false })
+      }
+      if (mail.targetPosition) {
+        endpoints.push({ id: mail.id + '-target', point: mail.targetPosition, color, destination: true })
+      }
       const paths = [...(mail.walked || []).map(item => item.path), ...(mail.remaining || [])]
       for (const path of paths) {
         if (!Array.isArray(path) || path.length < 2) continue
@@ -113,6 +115,21 @@ async function drawMap() {
       marker.on('click', () => openDelivery(mail.id))
         .on('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDelivery(mail.id) } })
     }
+    endpointLayer.selectAll('g.route-endpoint')
+      .data(endpoints, endpoint => endpoint.id)
+      .join(enter => {
+        const groups = enter.append('g').attr('class', 'route-endpoint')
+        const symbols = groups.append('g').attr('class', 'endpoint-symbol')
+        symbols.append('circle').attr('class', 'endpoint-dot').attr('r', 5)
+        symbols.filter(endpoint => endpoint.destination)
+          .selectAll('circle.endpoint-ripple').data([0, 1.3]).join('circle')
+          .attr('class', 'endpoint-ripple').attr('r', 31)
+          .style('animation-delay', delay => delay + 's')
+        return groups
+      })
+      .attr('transform', endpoint => 'translate(' + projection(endpoint.point).join(',') + ')')
+      .style('color', endpoint => endpoint.color)
+
     if (selectedId && !showingReassignment && !showingDiary) {
       const selected = deliveries.find(mail => mail.id === selectedId)
       if (selected && currentTab === 'Map') renderDelivery(selected)

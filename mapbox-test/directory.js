@@ -6,7 +6,14 @@ export const species = [
   ['raccoon', 'Raccoon dog', '너구리', 11, '../images/raccoon.png'],
   ['waterdeer', 'Water deer', '고라니', 7, '../images/waterdeer.png'],
   ['otter', 'Otter', '수달', 9, '../images/otter.png'],
+  ['hare', 'Hare', '멧토끼', 12, '../images/hare.png'],
+  ['blackbear', 'Asian black bear', '반달가슴곰', 8, '../images/blackbear.png'],
+  ['badger', 'Asian badger', '오소리', 6, '../images/badger.png'],
+  ['redfox', 'Red fox', '붉은여우', 13, '../images/redfox.png'],
 ]
+
+export const speciesByName = Object.fromEntries(species.map(([id, , korean]) => [korean, id]))
+export const animalImages = Object.fromEntries(species.map(([, , korean, , photo]) => [korean, photo]))
 
 // 기존 초안에 저장된 숫자 인덱스를 유지한다.
 export const friends = [

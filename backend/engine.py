@@ -11,7 +11,14 @@ ANIMALS = {"bird": {"name": "까치", "speed": 34, "active": 1.8, "rest": .36, "
            "chipmunk": {"name": "다람쥐", "speed": 8, "active": .7, "rest": .3, "day": 6, "life": 8},
            "leopardcat": {"name": "삵", "speed": 14, "active": 1.2, "rest": .4, "day": 8, "life": 10},
            "raccoon": {"name": "너구리", "speed": 11, "active": 1.0, "rest": .35, "day": 7, "life": 10},
-           "otter": {"name": "수달", "speed": 9, "active": .8, "rest": .3, "day": 6, "life": 10}}
+           "otter": {"name": "수달", "speed": 9, "active": .8, "rest": .3, "day": 6, "life": 10},
+           # 새 운반 동물의 수치는 시연용 게임 설정이다.
+           "hare": {"name": "멧토끼", "speed": 12, "active": .8, "rest": .3, "day": 6, "life": 8},
+           "blackbear": {"name": "반달가슴곰", "speed": 8, "active": 1.2, "rest": .4, "day": 7, "life": 20},
+           "badger": {"name": "오소리", "speed": 6, "active": .8, "rest": .35, "day": 6, "life": 10},
+           "redfox": {"name": "붉은여우", "speed": 13, "active": 1.1, "rest": .35, "day": 7, "life": 9}}
+DIRECT_SPECIES = tuple(species for species in ANIMALS if species not in {"bird", "deer"})
+ROUTE_IDS = ("direct", "relay", *("direct_" + species for species in DIRECT_SPECIES))
 DEMO = {"seoul": {"name": "민지", "city": "seoul"}, "daejeon": {"name": "승용", "city": "daejeon"},
         "jeju": {"name": "세린", "city": "jeju"}, "ansan": {"name": "서영", "city": "ansan"},
         "gimcheon": {"name": "경목", "city": "gimcheon"}}
@@ -86,7 +93,7 @@ def routes(a, b, path=None, virtual=False):
         relay = {"id": "relay", "label": "가장 빠른 경로", "delay": 0,
                  "legs": [leg(a, handoff, "deer", first), leg(handoff, b, "bird", second)]}
         options = [relay, direct]
-    for species in ("chipmunk", "leopardcat", "raccoon", "otter"):
+    for species in DIRECT_SPECIES:
         options.append({"id": "direct_" + species, "label": ANIMALS[species]["name"] + " 직접 배달",
                         "legs": [leg(a, b, species, path, virtual)], "delay": 0})
     for option in options:
@@ -114,7 +121,7 @@ def event(m, ts, label):
 def during_activity(schedule, ts, species):
     if species in {"bird", "chipmunk"}:
         windows = [(6, 18)]
-    elif species in {"leopardcat", "raccoon"}:
+    elif species in {"leopardcat", "raccoon", "badger", "redfox"}:
         windows = [(0, 5), (19, 24)]
     else:
         windows = [(5, 9), (17, 22)]

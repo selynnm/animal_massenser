@@ -1,3 +1,5 @@
+import { speciesByName } from './directory.js'
+
 const tabs = [['all', '전체'], ['sent', '보낸 편지'], ['received', '받은 편지']]
 const date = value => new Intl.DateTimeFormat('ko-KR', {
   dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul',
@@ -8,8 +10,6 @@ const status = mail => ({
 })[mail.state] || mail.state
 const envelope = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></svg>'
 const place = code => ({ seoul: '서울', daejeon: '대전', busan: '부산' })[code] || code
-const speciesByName = { 까치: 'magpie', 고라니: 'waterdeer', 다람쥐: 'chipmunk',
-  삵: 'leopardcat', 너구리: 'raccoon', 수달: 'otter' }
 
 export function createMailbox(content, json, onChanged) {
   let folder = 'all'

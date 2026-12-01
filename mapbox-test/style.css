@@ -67,9 +67,13 @@ html[data-theme=dark] .custom-cities{display:none}
 .animal-marker image{transform:scale(var(--marker-scale,1));transform-origin:0 0}
 .route{stroke-width:1.6px;filter:none}
 .route-remaining{stroke-dasharray:3px 5px}
-.endpoint-ripples{transform:scale(var(--marker-scale,1));transform-origin:0 0}
+:root{--route-lime:#627600;--route-pink:#a72696}
+html[data-theme=dark]{--route-lime:#dbff38;--route-pink:#f28aff}
+.route-endpoints{pointer-events:none}
+.endpoint-symbol{transform:scale(var(--marker-scale,1));transform-origin:0 0}
+.endpoint-dot{fill:currentColor;stroke:#fff;stroke-width:1.5px}
 .endpoint-ripple{
-  fill:none;stroke-width:1.8px;vector-effect:non-scaling-stroke;pointer-events:none;
+  fill:none;stroke:currentColor;stroke-width:1.8px;vector-effect:non-scaling-stroke;pointer-events:none;
   transform-box:fill-box;transform-origin:center;opacity:0;
   animation:endpoint-ripple 2.6s ease-out infinite;
 }
