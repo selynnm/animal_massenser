@@ -1,222 +1,269 @@
 import { fixedMap } from './fixed-map.js'
 import { createMailbox } from './mailbox.js'
 import { createCollections } from './collections.js'
-const countries = 'assets/korea.geojson'
+
+const animalImages = {
+  까치: '../images/magpie.png', 고라니: '../images/waterdeer.png',
+  다람쥐: '../low-poly/assets/chipmunk-hd.png', 삵: '../low-poly/assets/leopardcat-hd.png',
+  너구리: '../images/raccoon.png', 수달: '../images/otter.png',
+}
+const speciesByName = { 까치: 'magpie', 고라니: 'waterdeer', 다람쥐: 'chipmunk',
+  삵: 'leopardcat', 너구리: 'raccoon', 수달: 'otter' }
+const place = code => ({ seoul: '서울', daejeon: '대전', busan: '부산' })[code] || code
+const when = value => value ? new Intl.DateTimeFormat('ko-KR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul' }).format(new Date(value * 1000)) : '미정'
+const stateLabel = mail => ({
+  prepare: '출발 준비', animal: mail.resting ? mail.animal + '가 쉬고 있어요' : '배송 중',
+  transfer: '인계 중', stranded: '편지가 떨어졌어요', delivered: '도착 완료',
+  discarded: '보관 기간 종료', failed: '배송 중단',
+})[mail.state] || '배송 중'
+
+async function json(url, options) {
+  const role = localStorage.getItem('animal-demo-role') || 'seoul'
+  const response = await fetch(url, { credentials: 'same-origin', ...options,
+    headers: { 'X-Demo-Role': role, ...(options?.headers || {}) } })
+  const data = await response.json()
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '요청을 처리하지 못했습니다.')
+  return data
+}
+
 async function drawMap() {
   const svg = d3.select('#map')
   const { projection, viewport, focus } = await fixedMap(svg)
   const routeLayer = viewport.append('g')
   const animalLayer = viewport.append('g')
-  let selected = null
-  const deliveries = [
-    { name: '다람쥐', image: 'chipmunk-hd.png', start: [126.978, 37.5665], end: [129.0756, 35.1796], bend: [.79, .18], duration: 110000 },
-    { name: '삵', image: 'leopardcat-hd.png', start: [127.3845, 36.3504], end: [126.8526, 35.1595], bend: [.9, .18], duration: 145000 },
-  ].map(({ name, image, start, end, bend, duration }, index) => {
-    const [fromX, fromY] = projection(start)
-    const [toX, toY] = projection(end)
-    const controlX = fromX + (toX - fromX) * bend[0]
-    const controlY = fromY + (toY - fromY) * bend[1]
-    const route = 'M' + fromX + ',' + fromY + ' Q' + controlX + ',' + controlY + ' ' + toX + ',' + toY
-    const remaining = routeLayer.append('path').attr('class', 'route route-remaining').attr('d', route).attr('stroke', index ? '#f28aff' : '#dbff38').attr('opacity', .45)
-    const endpoints = routeLayer.selectAll(null).data([[fromX, fromY, 14], [toX, toY, 29]]).join('g')
-      .attr('transform', ([x, y]) => 'translate(' + x + ',' + y + ')')
-    endpoints.append('g').attr('class', 'endpoint-ripples')
-      .selectAll('circle').data(([, , radius]) => [0, 1.3].map(delay => ({ delay, radius }))).join('circle')
-      .attr('class', 'endpoint-ripple').attr('r', ({ radius }) => radius)
-      .attr('stroke', index ? '#f28aff' : '#dbff38')
-      .style('animation-delay', ({ delay }) => delay + 's')
-    routeLayer.selectAll(null).data([start, end]).enter().append('circle').attr('cx', p => projection(p)[0]).attr('cy', p => projection(p)[1]).attr('r', 2.8).attr('fill', index ? '#f28aff' : '#dbff38').attr('stroke', '#fff').attr('stroke-width', .8).attr('vector-effect', 'non-scaling-stroke')
-    const travelled = routeLayer.append('path').attr('class', 'route route-travelled').attr('d', route).attr('stroke', index ? '#f28aff' : '#dbff38')
-    const animal = animalLayer.append('g').attr('class', 'animal-marker').attr('data-animal', name)
-    animal.append('image').attr('href', '../low-poly/assets/' + image).attr('width', 75).attr('height', 59)
-      .attr('x', -37.5).attr('y', -44).attr('aria-label', name)
-    const delivery = { animal, travelled, remaining, image, name, start, end, duration, index, progress: 0,
-      species: index ? 'leopardcat' : 'chipmunk', length: travelled.node().getTotalLength() }
-    animal.attr('tabindex', 0).attr('role', 'button').attr('aria-label', 'View ' + (index ? 'Leopard cat' : 'Chipmunk') + ' delivery')
-      .on('click', () => openDelivery(delivery))
-      .on('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDelivery(delivery) } })
-    return delivery
-  })
-
-  function paint(elapsed) {
-    deliveries.forEach(delivery => {
-      const { animal, travelled, remaining, length, duration } = delivery
-      const progress = Math.min(elapsed / duration, 1)
-      delivery.progress = progress
-      const distance = length * progress
-      const { x, y } = travelled.node().getPointAtLength(distance)
-      delivery.position = projection.invert([x, y])
-      remaining.attr('visibility', progress < 1 ? 'visible' : 'hidden')
-      travelled.attr('stroke-dasharray', progress === 1 ? null : distance + ' ' + length)
-        .attr('visibility', progress > 0 ? 'visible' : 'hidden')
-      animal.attr('transform', 'translate(' + x + ',' + y + ')')
-    })
-    if (selected) updateDelivery(selected)
-    if (animalsOpen) collections.refreshAnimals()
-  }
-
   const sheet = document.getElementById('sheet')
   const shade = document.getElementById('shade')
   const content = document.getElementById('sheet-content')
-  const mailbox = createMailbox(content)
   const handle = document.getElementById('handle')
-  let animalsOpen = false
-  const collections = createCollections(content, mailbox, deliveries, (position, city) => {
-    if (!position) return
-    closeSheet()
-    focus(position, city)
+  const mailbox = createMailbox(content, json, refresh)
+  let deliveries = []
+  let selectedId = null
+  let showingReassignment = false
+  let showingDiary = false
+  let isDemo = false
+  let currentTab = 'Map'
+  const collections = createCollections(content, json, mailbox, deliveries, (position, city) => {
+    if (position) { closeSheet(); focus(position, city) }
   }, index => {
     document.querySelector('[data-tab=Mail]').click()
     mailbox.composeFor(index)
   })
-  function expandSheet(expanded) {
-    sheet.classList.toggle('sheet-expanded', expanded)
-    handle.setAttribute('aria-pressed', String(expanded))
-  }
+
   function showSheet() {
     sheet.hidden = false
     shade.hidden = false
     sheet.scrollTop = 0
   }
   function closeSheet() {
+    selectedId = null
+    showingReassignment = false
+    showingDiary = false
+    currentTab = 'Map'
     document.querySelector('[data-tab][aria-current]')?.removeAttribute('aria-current')
     document.querySelector('[data-tab=Map]').setAttribute('aria-current', 'page')
-    selected = null
-    animalsOpen = false
-    expandSheet(false)
-    sheet.classList.remove('delivery-sheet', 'mailbox-sheet')
+    sheet.classList.remove('delivery-sheet', 'mailbox-sheet', 'sheet-expanded')
     sheet.hidden = true
     shade.hidden = true
-    deliveries.forEach(d => d.travelled.attr('stroke-width', null).attr('stroke', d.index ? '#f28aff' : '#dbff38'))
   }
-  function openDelivery(delivery) {
-    sheet.setAttribute('aria-label', 'Delivery details')
-    selected = delivery
-    deliveries.forEach(d => d.travelled.attr('stroke-width', d === delivery ? 2.5 : null).attr('stroke', d === delivery ? '#dcff26' : d.index ? '#f28aff' : '#dbff38'))
-    renderDelivery(delivery)
-    showSheet()
-    document.getElementById('close').focus()
+  function routePath(points) {
+    return d3.line().x(point => projection(point)[0]).y(point => projection(point)[1])(points)
   }
-  function renderDelivery(delivery) {
-    const animalName = delivery.index ? 'Leopard cat' : 'Chipmunk'
-    const from = delivery.index ? 'Daejeon' : 'Seoul'
-    const to = delivery.index ? 'Gwangju' : 'Busan'
+  function paint() {
+    routeLayer.selectAll('*').remove()
+    animalLayer.selectAll('*').remove()
+    for (const [index, mail] of deliveries.entries()) {
+      if (mail.state === 'discarded') continue
+      const color = index % 2 ? '#f28aff' : '#dbff38'
+      const paths = [...(mail.walked || []).map(item => item.path), ...(mail.remaining || [])]
+      for (const path of paths) {
+        if (!Array.isArray(path) || path.length < 2) continue
+        routeLayer.append('path').attr('class', 'route route-remaining').attr('d', routePath(path))
+          .attr('stroke', color).attr('opacity', .7)
+      }
+      const point = projection(mail.position)
+      if (!point) continue
+      const marker = animalLayer.append('g').attr('class', 'animal-marker')
+        .attr('transform', 'translate(' + point[0] + ',' + point[1] + ')')
+        .attr('role', 'button').attr('tabindex', 0)
+        .attr('aria-label', mail.state === 'stranded' ? '떨어진 편지 열기' : mail.animal + ' 배송 보기')
+      if (mail.state === 'stranded') {
+        const icon = marker.append('g').attr('class', 'dropped-letter')
+        icon.append('circle').attr('r', 24).attr('fill', '#fff').attr('stroke', color).attr('stroke-width', 3)
+        icon.append('path').attr('d', 'M-13 -8 H13 V9 H-13 Z M-13 -8 L0 2 L13 -8')
+          .attr('fill', 'none').attr('stroke', '#172236').attr('stroke-width', 2.3)
+      } else if (mail.state !== 'delivered') {
+        const image = animalImages[mail.animal] || animalImages.까치
+        marker.append('image').attr('href', image).attr('x', -37.5).attr('y', -44)
+          .attr('width', 75).attr('height', 59)
+      } else {
+        marker.append('circle').attr('r', 8).attr('fill', color).attr('stroke', '#fff').attr('stroke-width', 2)
+      }
+      marker.on('click', () => openDelivery(mail.id))
+        .on('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDelivery(mail.id) } })
+    }
+    if (selectedId && !showingReassignment && !showingDiary) {
+      const selected = deliveries.find(mail => mail.id === selectedId)
+      if (selected && currentTab === 'Map') renderDelivery(selected)
+    }
+  }
+  async function refresh() {
+    try {
+      const next = await json('/api/letters')
+      deliveries.splice(0, deliveries.length, ...next.map(mail => ({
+        ...mail, species: speciesByName[mail.animal],
+      })))
+      paint()
+      if (currentTab === 'Mail') mailbox.refreshIfList()
+      if (currentTab === 'Animals') collections.refreshAnimals()
+      document.getElementById('error').hidden = true
+    } catch (error) {
+      const notice = document.getElementById('error')
+      notice.textContent = error.message
+      notice.hidden = false
+    }
+  }
+  function openDelivery(id) {
+    selectedId = id
+    showingReassignment = false
+    showingDiary = false
+    currentTab = 'Map'
+    const mail = deliveries.find(item => item.id === id)
+    if (!mail) return
     sheet.classList.add('delivery-sheet')
-    content.innerHTML = `
-      <p class="delivery-heading" data-delivery-heading></p>
-      <div class="delivery-animal">
-        <img src="../low-poly/assets/${delivery.image}" alt="${animalName}">
-        <div><h2>${animalName}</h2><p>Your little messenger</p>
-          <p class="delivery-status" data-delivery-status></p></div>
-      </div>
-      <div class="delivery-route">
-        <div><span>From</span><strong>${from}</strong></div>
-        <div class="delivery-track" aria-hidden="true"><i></i></div>
-        <div><span>To</span><strong>${to}</strong></div>
-      </div>
-      <dl class="delivery-metrics">
-        <div><dt data-delivery-arrival-label></dt><dd data-delivery-arrival></dd></div>
-        <div><dt>Progress</dt><dd data-delivery-progress></dd></div>
-      </dl>
-      <button class="delivery-letter" type="button">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></svg>
-        Open mailbox
-      </button>`
-    content.querySelector('.delivery-letter').onclick = () => document.querySelector('[data-tab=Mail]').click()
-    updateDelivery(delivery)
+    renderDelivery(mail)
+    showSheet()
   }
-
-  function updateDelivery({ duration, progress }) {
-    const remaining = Math.ceil(duration * (1 - progress) / 1000)
-    const minutes = Math.floor(remaining / 60)
-    const complete = progress >= 1
-    const values = {
-      heading: complete ? 'Delivery complete' : 'Delivery in progress',
-      status: complete ? 'Delivered' : 'On the way',
-      'arrival-label': complete ? 'Arrival' : 'Estimated arrival',
-      arrival: complete ? 'Arrived' : [minutes && minutes + 'm', remaining % 60 + 's'].filter(Boolean).join(' '),
-      progress: Math.floor(progress * 100) + '%',
+  function renderDelivery(mail) {
+    const stranded = mail.state === 'stranded'
+    const image = animalImages[mail.animal] || animalImages.까치
+    const percent = Math.max(0, Math.min(100, Math.round((mail.progress || 0) * 100)))
+    content.innerHTML = `<p class="delivery-heading">${stranded ? '편지가 지도에 떨어져 있어요' : '편지의 여행'}</p>
+      <div class="delivery-animal"><img src="${image}" alt=""><div>
+        <h2></h2><p>애니멀 메신저</p><p class="delivery-status"></p></div></div>
+      <div class="delivery-route"><div><span>출발</span><strong data-origin></strong></div>
+        <div class="delivery-track" aria-hidden="true"><i></i></div>
+        <div><span>도착</span><strong data-target></strong></div></div>
+      <dl class="delivery-metrics"><div><dt>도착 예정</dt><dd data-eta></dd></div>
+        <div><dt>상태</dt><dd data-state></dd></div></dl>
+      <div class="delivery-actions"></div>`
+    content.querySelector('h2').textContent = mail.animal
+    content.querySelector('.delivery-status').textContent = stateLabel(mail)
+    content.querySelector('[data-origin]').textContent = place(mail.origin)
+    content.querySelector('[data-target]').textContent = place(mail.target)
+    content.querySelector('[data-eta]').textContent = stranded ? '재배정 후 계산' : when(mail.eta)
+    content.querySelector('[data-state]').textContent = stateLabel(mail)
+    content.querySelector('.delivery-track').style.setProperty('--delivery-progress', percent + '%')
+    const actions = content.querySelector('.delivery-actions')
+    if (stranded) {
+      const explanation = document.createElement('p')
+      explanation.className = 'mailbox-intro'
+      explanation.textContent = mail.animal + '에게 사고가 나서 편지를 떨어뜨렸습니다. 다른 동물에게 맡기겠습니까?'
+      actions.append(explanation)
+      const button = document.createElement('button')
+      button.className = 'mailbox-write'
+      button.textContent = '다른 동물에게 맡기기'
+      button.onclick = () => showReassignment(mail)
+      actions.append(button)
+      const retention = document.createElement('p')
+      retention.className = 'mailbox-intro'
+      retention.textContent = '자동 재배정 없이 사고 시점부터 30일간 보관합니다.'
+      actions.append(retention)
+    } else if (isDemo && ['animal', 'prepare', 'transfer'].includes(mail.state)) {
+      const demo = document.createElement('button')
+      demo.className = 'mailbox-secondary demo-accident'
+      demo.type = 'button'
+      demo.textContent = '사고 시연'
+      demo.onclick = async () => {
+        demo.disabled = true
+        try {
+          await json('/api/letters/' + encodeURIComponent(mail.id) + '/demo-accident', { method: 'POST' })
+          await refresh()
+        } catch (error) {
+          demo.textContent = error.message
+          demo.disabled = false
+        }
+      }
+      actions.append(demo)
     }
-    for (const [field, value] of Object.entries(values)) {
-      const element = content.querySelector('[data-delivery-' + field + ']')
-      if (element.textContent !== value) element.textContent = value
+    const diary = document.createElement('button')
+    diary.className = 'delivery-letter'
+    diary.textContent = '배달 일지 보기'
+    diary.onclick = () => {
+      showingDiary = true
+      actions.replaceChildren()
+      for (const event of mail.events || []) {
+        const row = document.createElement('p')
+        row.className = 'mailbox-intro'
+        row.textContent = when(event.time) + ' · ' + event.label
+        actions.append(row)
+      }
     }
-    content.querySelector('.delivery-track').style.setProperty('--delivery-progress', progress * 100 + '%')
+    actions.append(diary)
+  }
+  async function showReassignment(mail) {
+    showingReassignment = true
+    const actions = content.querySelector('.delivery-actions')
+    actions.replaceChildren()
+    const heading = document.createElement('h3')
+    heading.textContent = '다음 동물 선택'
+    actions.append(heading)
+    try {
+      const animals = await json('/api/animals/availability')
+      for (const animal of animals) {
+        const button = document.createElement('button')
+        button.className = 'mailbox-secondary animal-option'
+        button.type = 'button'
+        const old = animal.name === mail.animal
+        const busy = animal.available_at && animal.available_at > Date.now() / 1000
+        button.disabled = old || busy
+        button.textContent = animal.name + (old ? ' · 사고 동물' : busy ? ' · ' + when(animal.available_at) + '부터 가능' : ' · 지금 가능')
+        button.onclick = async () => {
+          button.disabled = true
+          try {
+            await json('/api/letters/' + encodeURIComponent(mail.id) + '/reassign', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ species: animal.id }),
+            })
+            showingReassignment = false
+            await refresh()
+          } catch (error) { content.querySelector('[role=alert]').textContent = error.message }
+        }
+        actions.append(button)
+      }
+      const error = document.createElement('p')
+      error.setAttribute('role', 'alert')
+      actions.append(error)
+    } catch (error) {
+      const message = document.createElement('p')
+      message.setAttribute('role', 'alert')
+      message.textContent = error.message
+      actions.append(message)
+    }
   }
   document.getElementById('close').onclick = closeSheet
   shade.onclick = closeSheet
-  handle.onclick = () => expandSheet(!sheet.classList.contains('sheet-expanded'))
-  let dragStart
-  let dragged = false
-  handle.addEventListener('pointerdown', event => {
-    dragStart = event.clientY
-    dragged = false
-    handle.setPointerCapture(event.pointerId)
-  })
-  handle.addEventListener('pointerup', event => {
-    const delta = event.clientY - dragStart
-    if (!sheet.classList.contains('mailbox-sheet') || Math.abs(delta) < 30) return
-    dragged = true
-    if (delta < 0) expandSheet(true)
-    else if (sheet.classList.contains('sheet-expanded')) expandSheet(false)
-    else closeSheet()
-  })
-  handle.addEventListener('click', event => {
-    if (!dragged || event.detail === 0) return
-    dragged = false
-    event.stopImmediatePropagation()
-  }, true)
-  let touchStart = 0
-  sheet.addEventListener('touchstart', event => { touchStart = event.touches[0].clientY }, { passive: true })
-  sheet.addEventListener('touchend', event => {
-    if (sheet.classList.contains('delivery-sheet') && sheet.scrollTop === 0 && event.changedTouches[0].clientY - touchStart > 65) closeSheet()
-  })
+  handle.onclick = () => sheet.classList.toggle('sheet-expanded')
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeSheet() })
   document.querySelectorAll('[data-tab]').forEach(button => button.onclick = () => {
     closeSheet()
-    document.querySelector('[data-tab][aria-current]').removeAttribute('aria-current')
+    document.querySelector('[data-tab][aria-current]')?.removeAttribute('aria-current')
     button.setAttribute('aria-current', 'page')
-    const tab = button.dataset.tab
-    if (tab === 'Map') return
+    currentTab = button.dataset.tab
+    if (currentTab === 'Map') return
     sheet.classList.add('mailbox-sheet')
-    sheet.setAttribute('aria-label', tab === 'Mail' ? 'Mailbox' : tab)
-    if (tab === 'Animals') {
-      animalsOpen = true
-      collections.animals()
-    } else if (tab === 'Mail') {
-      mailbox.open()
-    } else {
-      collections.friends()
-    }
+    sheet.setAttribute('aria-label', currentTab)
+    if (currentTab === 'Mail') mailbox.open()
+    else if (currentTab === 'Animals') collections.animals()
+    else collections.friends()
     showSheet()
   })
-
-  let frame
-  const longest = Math.max(...deliveries.map(delivery => delivery.duration))
-  function replay() {
-    cancelAnimationFrame(frame)
-    const start = performance.now()
-
-    function tick(now) {
-      const elapsed = now - start
-      paint(elapsed)
-      if (elapsed < longest) frame = requestAnimationFrame(tick)
-    }
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) paint(longest)
-    else {
-      paint(0)
-      frame = requestAnimationFrame(tick)
-    }
-  }
-
-
-  if (new URLSearchParams(location.search).has('preview')) paint(50000)
-  else replay()
+  isDemo = (await json('/api/config')).mode === 'sqlite'
+  await refresh()
+  setInterval(refresh, 5000)
 }
 
-drawMap().catch(() => {
-  const error = document.getElementById('error')
-  error.textContent = 'Unable to load the map.'
-  error.hidden = false
+drawMap().catch(error => {
+  const notice = document.getElementById('error')
+  notice.textContent = error.message
+  notice.hidden = false
 })
-

@@ -1,145 +1,304 @@
-import { friends, species } from './directory.js'
-
-const storageKey = 'animal-map-mailbox'
-const folders = ['Inbox', 'Sent', 'Drafts', 'Archived']
-const animals = species.filter(([id]) => id !== 'otter')
-const samples = [
-  { id: 'sample-jeju', folder: 'Inbox', person: '섬별', title: 'A letter from Jeju', body: '바닷바람이 좋은 날이야. 다음에 함께 걷자!', date: '2026-11-29T01:00:00Z' },
-  { id: 'sample-busan', folder: 'Sent', person: '바람콩', title: 'To a friend in Busan', body: 'A little something for you.', date: '2026-11-30T00:00:00Z', status: 'On the way' },
-]
-const dateFormat = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Seoul' })
+const tabs = [['all', '전체'], ['sent', '보낸 편지'], ['received', '받은 편지']]
+const date = value => new Intl.DateTimeFormat('ko-KR', {
+  dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Seoul',
+}).format(new Date(value * 1000))
+const status = mail => ({
+  prepare: '출발 준비', animal: mail.resting ? mail.animal + '가 쉬고 있어요' : '배송 중',
+  transfer: '인계 중', stranded: '편지 낙하', delivered: '도착 완료', discarded: '폐기',
+})[mail.state] || mail.state
 const envelope = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></svg>'
+const place = code => ({ seoul: '서울', daejeon: '대전', busan: '부산' })[code] || code
+const speciesByName = { 까치: 'magpie', 고라니: 'waterdeer', 다람쥐: 'chipmunk',
+  삵: 'leopardcat', 너구리: 'raccoon', 수달: 'otter' }
 
-export function createMailbox(content) {
-  let folder = 'Inbox'
-  let letters = samples
-  try {
-    const saved = JSON.parse(localStorage.getItem(storageKey))
-    if (Array.isArray(saved)) letters = saved
-  } catch {}
-
-  function save(letter) {
-    const next = [letter, ...letters.filter(item => item.id !== letter.id)]
-    localStorage.setItem(storageKey, JSON.stringify(next))
-    letters = next
+export function createMailbox(content, json, onChanged) {
+  let folder = 'all'
+  let mails = []
+  let me = null
+  let inList = false
+  const legacy = () => mails.map(mail => ({
+    id: mail.id, folder: mail.sender === me?.id ? 'Sent' : 'Inbox',
+    person: mail.sender === me?.id ? mail.receiver_name : mail.sender_name,
+    title: mail.sender === me?.id ? mail.receiver_name + '에게 보낸 편지' : mail.sender_name + '에게 받은 편지',
+    body: mail.body, date: new Date(mail.created * 1000).toISOString(),
+    animal: speciesByName[mail.animal],
+  }))
+  async function load() {
+    ;[me, mails] = await Promise.all([json('/api/me'), json('/api/letters')])
   }
-
-  function open() {
-    content.innerHTML = `
-      <h2>Mailbox</h2>
-      <p class="mailbox-intro">Send a little piece of your world.</p>
-      <button class="mailbox-write" type="button">✎ Write a letter</button>
-      <div class="mailbox-tabs" role="group" aria-label="Mailbox folders"></div>
-      <ul class="mailbox-rows"></ul>`
+  async function open() {
+    inList = true
+    content.innerHTML = `<h2>편지함</h2><p class="mailbox-intro">전체 0통</p>
+      <button class="mailbox-write" type="button">✎ 편지 쓰기</button>
+      <div class="mailbox-tabs" role="group" aria-label="편지함 필터"></div>
+      <ul class="mailbox-rows"><li class="mailbox-empty">편지를 불러오는 중입니다.</li></ul>`
     content.querySelector('.mailbox-write').onclick = () => compose()
-    const tabs = content.querySelector('.mailbox-tabs')
+    try { await load(); renderList() }
+    catch (error) { content.querySelector('.mailbox-rows').textContent = error.message }
+  }
+  function renderList() {
+    if (!inList) return
+    content.querySelector('.mailbox-intro').textContent = '전체 ' + mails.length + '통'
+    const tabBar = content.querySelector('.mailbox-tabs')
     const rows = content.querySelector('.mailbox-rows')
-    for (const name of folders) {
+    tabBar.replaceChildren()
+    rows.replaceChildren()
+    for (const [id, label] of tabs) {
       const button = document.createElement('button')
-      button.textContent = name
-      button.setAttribute('aria-pressed', String(name === folder))
-      button.onclick = () => { folder = name; open(); content.querySelector('[aria-pressed=true]').focus() }
-      tabs.append(button)
+      button.type = 'button'
+      button.textContent = label
+      button.setAttribute('aria-pressed', String(id === folder))
+      button.onclick = () => { folder = id; renderList() }
+      tabBar.append(button)
     }
-    for (const letter of letters.filter(item => item.folder === folder)) {
+    const shown = mails.filter(mail => folder === 'all' ||
+      (folder === 'sent' ? mail.sender === me.id : mail.receiver === me.id))
+    for (const mail of shown) {
+      const sent = mail.sender === me.id
       const row = document.createElement('li')
-      row.innerHTML = `<button class="mailbox-row"><span class="mailbox-icon">${envelope}</span>
+      const button = document.createElement('button')
+      button.className = 'mailbox-row'
+      button.type = 'button'
+      button.innerHTML = `<span class="mailbox-icon">${envelope}</span>
         <span class="mailbox-copy"><strong></strong><small></small><span></span></span>
-        <span class="mailbox-meta"><time></time><small></small></span></button>`
-      row.querySelector('strong').textContent = letter.title
-      row.querySelector('.mailbox-copy small').textContent = (letter.folder === 'Inbox' || letter.origin === 'Inbox' ? 'From ' : 'To ') + letter.person
-      row.querySelector('.mailbox-copy span').textContent = letter.body
-      row.querySelector('time').textContent = dateFormat.format(new Date(letter.date))
-      const status = row.querySelector('.mailbox-meta small')
-      if (letter.folder === 'Sent') {
-        status.textContent = letter.status
-        if (letter.deliveryId) fetch('/api/deliveries/' + encodeURIComponent(letter.deliveryId))
-          .then(response => response.ok ? response.json() : null)
-          .then(delivery => { if (delivery) status.textContent = delivery.status === '도착 완료' ? 'Delivered' : 'On the way' })
-          .catch(() => {})
-      }
-      row.querySelector('button').onclick = () => letter.folder === 'Drafts' ? compose(letter) : read(letter)
+        <span class="mailbox-meta"><time></time><small></small></span>`
+      button.querySelector('strong').textContent = sent
+        ? mail.receiver_name + '에게 보낸 편지' : mail.sender_name + '에게 받은 편지'
+      button.querySelector('.mailbox-copy small').textContent = place(mail.origin) + ' → ' + place(mail.target) + ' · ' + mail.animal
+      button.querySelector('.mailbox-copy span').textContent = status(mail)
+      button.querySelector('time').textContent = date(mail.created)
+      button.querySelector('.mailbox-meta small').textContent = mail.state === 'stranded' ? '확인 필요' : ''
+      button.onclick = () => read(mail)
+      row.append(button)
       rows.append(row)
     }
-    if (!rows.children.length) rows.innerHTML = '<li class="mailbox-empty">No letters here yet.</li>'
-  }
-
-  function read(letter, back = open) {
-    content.innerHTML = '<button class="mailbox-back">‹ Mailbox</button><h2></h2><p class="mailbox-intro"></p><p class="mailbox-body"></p><button class="mailbox-secondary"></button><p role="alert"></p>'
-    content.querySelector('.mailbox-back').textContent = back === open ? '‹ Mailbox' : '‹ Back'
-    content.querySelector('.mailbox-back').onclick = back
-    content.querySelector('h2').textContent = letter.title
-    content.querySelector('.mailbox-intro').textContent = letter.person + ' · ' + dateFormat.format(new Date(letter.date))
-    content.querySelector('.mailbox-body').textContent = letter.body
-    const action = content.querySelector('.mailbox-secondary')
-    action.textContent = letter.folder === 'Archived' ? 'Restore letter' : 'Archive letter'
-    action.onclick = () => {
-      try {
-        save(letter.folder === 'Archived'
-          ? { ...letter, folder: letter.origin }
-          : { ...letter, origin: letter.folder, folder: 'Archived' })
-        back()
-      } catch { content.querySelector('[role=alert]').textContent = 'Could not update letter storage.' }
+    if (!rows.children.length) {
+      const empty = document.createElement('li')
+      empty.className = 'mailbox-empty'
+      empty.textContent = '편지가 없습니다.'
+      rows.append(empty)
     }
   }
-
-  function compose(draft, friendIndex) {
-    content.innerHTML = `
-      <button class="mailbox-back">‹ Mailbox</button><h2>Write a letter</h2>
+  function refreshIfList() {
+    if (!inList) return
+    load().then(renderList).catch(() => {})
+  }
+  function read(mail, back = open) {
+    inList = false
+    const sent = mail.sender === me.id
+    content.innerHTML = `<button class="mailbox-back">‹ 편지함</button><h2></h2>
+      <p class="mailbox-intro"></p><p class="mailbox-body"></p>
+      <div class="mailbox-read-actions"></div>`
+    content.querySelector('.mailbox-back').onclick = back
+    content.querySelector('h2').textContent = sent
+      ? mail.receiver_name + '에게 보낸 편지' : mail.sender_name + '에게 받은 편지'
+    content.querySelector('.mailbox-intro').textContent =
+      place(mail.origin) + ' → ' + place(mail.target) + ' · ' + status(mail) + ' · ' + date(mail.created)
+    content.querySelector('.mailbox-body').textContent = mail.body || '편지가 폐기되었습니다.'
+    const actions = content.querySelector('.mailbox-read-actions')
+    if (!sent && mail.state === 'delivered') {
+      const reply = document.createElement('button')
+      reply.className = 'mailbox-write'
+      reply.textContent = '답장 쓰기'
+      reply.onclick = () => compose(undefined, mail.sender.split(':').pop(), mail.id)
+      actions.append(reply)
+    }
+    if (sent && mail.state === 'stranded') {
+      const note = document.createElement('p')
+      note.className = 'mailbox-intro'
+      note.textContent = '지도에서 떨어진 편지를 눌러 다른 동물을 선택해 주세요.'
+      actions.append(note)
+    }
+    const diary = document.createElement('button')
+    diary.className = 'mailbox-secondary'
+    diary.textContent = '배달 일지'
+    diary.onclick = () => {
+      diary.remove()
+      for (const event of mail.events || []) {
+        const p = document.createElement('p')
+        p.className = 'mailbox-intro'
+        p.textContent = date(event.time) + ' · ' + event.label
+        actions.append(p)
+      }
+    }
+    actions.append(diary)
+  }
+  async function compose(_draft, friendIndex, parent) {
+    inList = false
+    content.innerHTML = `<button class="mailbox-back">‹ 편지함</button><h2>편지 쓰기</h2>
       <form class="mailbox-form">
-        <label>To<select name="recipient">${friends.map(([name, city], index) => `<option value="${index}">${name} · ${city}</option>`).join('')}</select></label>
-        <label>Delivery animal<select name="animal">${animals.map(([id, name]) => `<option value="${id}">${name}</option>`).join('')}</select></label>
-        <label>Title<input name="title" required maxlength="120"></label>
-        <label>Letter<textarea name="body" required rows="4" maxlength="10000"></textarea></label>
-        <p class="mailbox-intro">Simulated delivery. Letters are stored in this browser.</p>
+        <label>받는 사람<select name="recipient" required></select></label>
+        <div class="new-recipient region-form" hidden>
+          <p class="mailbox-intro">이 브라우저에서 편지를 받을 시연 수신자를 추가합니다.</p>
+          <label>이름<input name="recipientName" maxlength="30" placeholder="받는 사람 이름"></label>
+          <label>지역 검색<input name="regionQuery" type="search" placeholder="예: 역삼동"></label>
+          <label>읍·면·동<select name="recipientCity"></select></label>
+          <button class="mailbox-secondary" type="button" data-add-recipient>수신자 추가</button>
+        </div>
+        <div class="same-region-places" hidden>
+          <p class="mailbox-intro">같은 지역 배송은 서로 다른 출발·도착 장소를 선택해 주세요.</p>
+          <label>출발 장소 검색<input name="originQuery" type="search" placeholder="장소 이름"></label>
+          <button class="mailbox-secondary" type="button" data-search="origin">출발 장소 찾기</button>
+          <label>출발 장소<select name="originPlace"></select></label>
+          <label>도착 장소 검색<input name="targetQuery" type="search" placeholder="장소 이름"></label>
+          <button class="mailbox-secondary" type="button" data-search="target">도착 장소 찾기</button>
+          <label>도착 장소<select name="targetPlace"></select></label>
+        </div>
+        <label>배송 경로<select name="route" required></select></label>
+        <label>편지 내용<textarea name="body" required rows="5" maxlength="1500"></textarea></label>
+        <p class="mailbox-intro">배송 위치와 시간은 실제 동물 GPS가 아닌 시뮬레이션입니다.</p>
         <p class="mailbox-error" role="alert"></p>
-        <button class="mailbox-write" name="action" value="send">Start delivery</button>
-        <button class="mailbox-secondary" name="action" value="draft">Save draft</button>
+        <button class="mailbox-write" type="submit">편지 보내기</button>
       </form>`
     content.querySelector('.mailbox-back').onclick = open
     const form = content.querySelector('form')
-    const { recipient, animal, title, body } = form.elements
-    if (draft) {
-      recipient.value = draft.recipient
-      animal.value = draft.animal
-      title.value = draft.title
-      body.value = draft.body
-    }
-    if (friendIndex !== undefined) recipient.value = friendIndex
-    form.onsubmit = async event => {
-      event.preventDefault()
-      const error = form.querySelector('[role=alert]')
-      const [person, , destination] = friends[Number(recipient.value)]
-      const letter = { id: draft?.id ?? crypto.randomUUID(), person, recipient: recipient.value,
-        animal: animal.value, title: title.value.trim(), body: body.value.trim(), date: new Date().toISOString(), folder: 'Drafts' }
-      if (!letter.title || !letter.body) {
-        error.textContent = 'Enter a title and a letter.'
-        return
+    const recipient = form.elements.recipient
+    const route = form.elements.route
+    const error = form.querySelector('[role=alert]')
+    try {
+      const [friends, me, regions] = await Promise.all([
+        json('/api/friends'), json('/api/me'), json('/api/regions'),
+      ])
+      const names = new Map(regions.map(region => [region.code, region.full]))
+      for (const friend of friends) {
+        const option = document.createElement('option')
+        option.value = friend.id
+        option.textContent = friend.name + ' · ' + (names.get(friend.city) || place(friend.city))
+        recipient.append(option)
       }
-      const buttons = form.querySelectorAll('button')
-      buttons.forEach(button => { button.disabled = true })
-      try {
-        save(letter)
-        if (event.submitter.value === 'send') {
-          const response = await fetch('/api/deliveries', {
+      const customOption = document.createElement('option')
+      customOption.value = '__new__'
+      customOption.textContent = '+ 원하는 사람 직접 추가'
+      recipient.append(customOption)
+      if (friendIndex !== undefined) {
+        const byIndex = friends[Number(friendIndex)]
+        recipient.value = byIndex?.id || friendIndex
+      }
+      const samePlaces = content.querySelector('.same-region-places')
+      const newRecipient = content.querySelector('.new-recipient')
+      const regionQuery = form.elements.regionQuery
+      const recipientCity = form.elements.recipientCity
+      regionQuery.oninput = () => {
+        recipientCity.replaceChildren()
+        const term = regionQuery.value.trim()
+        if (term.length < 2) return
+        for (const region of regions.filter(item => item.full.includes(term)).slice(0, 40)) {
+          const option = document.createElement('option')
+          option.value = region.code
+          option.textContent = region.full
+          recipientCity.append(option)
+        }
+      }
+      form.querySelector('[data-add-recipient]').onclick = async () => {
+        error.textContent = ''
+        const name = form.elements.recipientName.value.trim()
+        if (!name || !recipientCity.value) {
+          error.textContent = '받는 사람 이름과 읍·면·동을 선택해 주세요.'
+          return
+        }
+        const button = form.querySelector('[data-add-recipient]')
+        button.disabled = true
+        try {
+          const added = await json('/api/demo/recipients', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ animal: letter.animal, destination }),
+            body: JSON.stringify({ name, city: recipientCity.value }),
           })
-          if (!response.ok) {
-            if (response.status === 422 && destination === '제주') throw new Error('Choose a magpie for delivery to Jeju. Your draft was saved.')
-            throw new Error('Delivery could not start. Your draft was saved.')
-          }
-          const delivery = await response.json()
-          save({ ...letter, folder: 'Sent', deliveryId: delivery.id, status: 'On the way' })
-          folder = 'Sent'
-        } else folder = 'Drafts'
-        if (form.isConnected && !content.closest('[hidden]')) open()
-      } catch (failure) {
-        error.textContent = failure.message
-      } finally {
-        buttons.forEach(button => { button.disabled = false })
+          friends.push(added)
+          const option = document.createElement('option')
+          option.value = added.id
+          option.textContent = added.name + ' · ' + (names.get(added.city) || added.city)
+          recipient.insertBefore(option, customOption)
+          recipient.value = added.id
+          newRecipient.hidden = true
+          updatePlaces()
+          await routeOptions()
+        } catch (failure) { error.textContent = failure.message }
+        finally { button.disabled = false }
       }
-    }
+      const chosen = { origin: null, target: null }
+      const sameRegion = () => friends.find(friend => friend.id === recipient.value)?.city === me.profile.city
+      function updatePlaces() {
+        samePlaces.hidden = !sameRegion()
+        chosen.origin = null
+        chosen.target = null
+        form.elements.originPlace.replaceChildren()
+        form.elements.targetPlace.replaceChildren()
+      }
+      for (const side of ['origin', 'target']) {
+        form.querySelector('[data-search=' + side + ']').onclick = async () => {
+          error.textContent = ''
+          try {
+            const query = form.elements[side + 'Query'].value.trim()
+            const results = await json('/api/places?code=' +
+              encodeURIComponent(me.profile.city) + '&query=' + encodeURIComponent(query))
+            const select = form.elements[side + 'Place']
+            select.replaceChildren()
+            for (const item of results) {
+              const option = document.createElement('option')
+              option.value = item.point.join(',')
+              option.textContent = item.name + ' · ' + item.address
+              select.append(option)
+            }
+            if (!results.length) throw new Error('검색된 장소가 없습니다.')
+            chosen[side] = select.value
+            select.onchange = () => { chosen[side] = select.value; routeOptions().catch(failure => { error.textContent = failure.message }) }
+            await routeOptions()
+          } catch (failure) { error.textContent = failure.message }
+        }
+      }
+      async function routeOptions() {
+        route.replaceChildren()
+        if (!recipient.value || recipient.value === '__new__') return
+        if (sameRegion() && (!chosen.origin || !chosen.target)) {
+          error.textContent = '출발·도착 장소를 각각 선택해 주세요.'
+          return
+        }
+        const params = new URLSearchParams()
+        if (sameRegion()) {
+          params.set('origin_point', chosen.origin)
+          params.set('target_point', chosen.target)
+        }
+        const result = await json('/api/routes/' + encodeURIComponent(recipient.value) +
+          (params.size ? '?' + params.toString() : ''))
+        error.textContent = ''
+        for (const item of result.routes) {
+          const option = document.createElement('option')
+          option.value = item.id
+          option.textContent = item.label + ' · ' + item.animal + ' · 약 ' + Math.ceil(item.duration / 3600) + '시간'
+          route.append(option)
+        }
+      }
+      recipient.onchange = () => {
+        newRecipient.hidden = recipient.value !== '__new__'
+        updatePlaces()
+        routeOptions().catch(failure => { error.textContent = failure.message })
+      }
+      updatePlaces()
+      await routeOptions().catch(failure => { error.textContent = failure.message })
+      form.onsubmit = async event => {
+        event.preventDefault()
+        error.textContent = ''
+        const button = form.querySelector('[type=submit]')
+        button.disabled = true
+        try {
+          const data = { recipient: recipient.value, route: route.value,
+            body: form.elements.body.value.trim(), parent: parent || null }
+          if (sameRegion()) {
+            if (!chosen.origin || !chosen.target) throw new Error('출발·도착 장소를 각각 선택해 주세요.')
+            data.origin_point = chosen.origin.split(',').map(Number)
+            data.target_point = chosen.target.split(',').map(Number)
+          }
+          await json('/api/letters', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+          })
+          await onChanged()
+          folder = 'sent'
+          open()
+        } catch (failure) { error.textContent = failure.message }
+        finally { button.disabled = false }
+      }
+    } catch (failure) { error.textContent = failure.message }
   }
-  return { open, composeFor: index => compose(undefined, index), letters: () => letters, read }
+  return { open, composeFor: index => compose(undefined, index), letters: legacy, read, refreshIfList }
 }

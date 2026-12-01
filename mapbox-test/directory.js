@@ -2,9 +2,9 @@
 export const species = [
   ['chipmunk', 'Siberian chipmunk', '다람쥐', 8, '../low-poly/assets/chipmunk-hd.png'],
   ['leopardcat', 'Korean leopard cat', '삵', 14, '../low-poly/assets/leopardcat-hd.png'],
-  ['magpie', 'Magpie', '까치', 38, '../images/magpie.png'],
+  ['magpie', 'Magpie', '까치', 34, '../images/magpie.png'],
   ['raccoon', 'Raccoon dog', '너구리', 11, '../images/raccoon.png'],
-  ['waterdeer', 'Water deer', '고라니', 18, '../images/waterdeer.png'],
+  ['waterdeer', 'Water deer', '고라니', 7, '../images/waterdeer.png'],
   ['otter', 'Otter', '수달', 9, '../images/otter.png'],
 ]
 

@@ -210,3 +210,13 @@ html[data-theme=dark] .species-status[data-species=leopardcat]{color:#e1aff5}
 .friend-write{width:100%;min-height:37px;border:1px solid var(--mail-border);border-radius:10px;background:var(--mail-action);color:#242e10;font-weight:750;font-size:12px}
 .friend-card:nth-child(even) .friend-write{background:#ece0f6;color:#694088}
 .history-row{display:block;width:100%;padding:10px 0;border:0;border-bottom:1px solid var(--mail-border);background:none;color:inherit;text-align:left}
+.dropped-letter{transform:scale(var(--marker-scale,1));transform-origin:0 0;cursor:pointer}
+.delivery-actions{display:grid;gap:10px}
+.delivery-actions .mailbox-intro{margin:4px 0;color:inherit;line-height:1.5}
+.delivery-actions .mailbox-write,.delivery-actions .mailbox-secondary{width:100%;text-align:center}
+.animal-option:disabled{opacity:.5;cursor:not-allowed}
+.demo-accident{margin:6px 0}
+.demo-role{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px;border:1px solid var(--mail-border);border-radius:12px;font-size:13px}
+.demo-role select{max-width:62%;min-height:36px;border:1px solid var(--mail-border);border-radius:8px;background:var(--mail-tile);color:var(--mail-text)}
+.region-form,.same-region-places{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--mail-border)}
+.same-region-places[hidden]{display:none}

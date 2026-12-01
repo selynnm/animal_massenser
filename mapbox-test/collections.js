@@ -1,155 +1,110 @@
-import { friends, species } from './directory.js'
+import { species } from './directory.js'
+const place = code => ({ seoul: '서울', daejeon: '대전', busan: '부산' })[code] || code
 
-const circleKey = 'animal-map-circle'
-const dates = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'Asia/Seoul' })
-const lock = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>'
-
-function button(label, action, className = 'mailbox-secondary') {
-  const element = document.createElement('button')
-  element.type = 'button'
-  element.className = className
-  element.textContent = label
-  element.onclick = action
-  return element
-}
-
-export function createCollections(content, mailbox, deliveries, focus, write) {
-  let circle = [0, 1, 2]
-  try {
-    const saved = JSON.parse(localStorage.getItem(circleKey))
-    if (Array.isArray(saved)) circle = [...new Set(saved.filter(index => Number.isInteger(index) && friends[index]))]
-  } catch {}
-  const exchanged = () => mailbox.letters().filter(letter =>
-    ['Inbox', 'Sent'].includes(letter.folder === 'Archived' ? letter.origin : letter.folder))
-
+export function createCollections(content, json, mailbox, deliveries, focus, write) {
   function animals() {
-    const found = species.filter(([id]) => deliveries.some(delivery => delivery.species === id) || exchanged().some(letter => letter.animal === id))
-    content.innerHTML = `<h2>Animals</h2><p class="mailbox-intro">Meet your little messengers.</p>
-      <div class="collection-count"><span>Your collection</span><strong>${found.length} / ${species.length}</strong></div>
-      <progress class="collection-progress" aria-label="Animals collected" value="${found.length}" max="${species.length}"></progress>
-      <div class="species-grid"></div>`
+    content.innerHTML = '<h2>동물</h2><p class="mailbox-intro">편지를 운반하는 동물들</p><div class="species-grid"></div>'
     const grid = content.querySelector('.species-grid')
-    for (const animal of species) {
-      const [id, name, korean, speed, photo] = animal
-      const discovered = found.includes(animal)
-      const delivery = deliveries.find(item => item.species === id)
-      const history = exchanged().filter(letter => letter.animal === id)
-      const card = document.createElement(discovered ? 'button' : 'article')
-      card.className = 'collection-card species-card' + (discovered ? '' : ' undiscovered')
-      card.innerHTML = `<div class="species-photo"><img src="${photo}" alt=""></div><strong>${name}</strong>
-        ${discovered ? `<small>${korean}</small><span class="species-status" data-species="${id}"></span>
-          <dl><div><dt>Base speed</dt><dd>${speed} km/h</dd></div><div><dt>Letters</dt><dd>${history.length + Number(Boolean(delivery))}</dd></div></dl>`
-        : `<small class="species-locked">${lock} Undiscovered</small>`}`
-      if (discovered) card.onclick = () => animalDetail(animal, delivery, history)
+    for (const [id, name, korean, speed, photo] of species) {
+      const active = deliveries.find(mail => mail.species === id && mail.state === 'animal')
+      const card = document.createElement('button')
+      card.type = 'button'
+      card.className = 'collection-card species-card'
+      card.innerHTML = '<div class="species-photo"><img alt=""></div><strong></strong><small></small><span class="species-status"></span>'
+      card.querySelector('img').src = photo
+      card.querySelector('strong').textContent = korean
+      card.querySelector('small').textContent = name + ' · ' + speed + ' km/h (시연 기준)'
+      card.querySelector('.species-status').textContent = active ? '편지 운반 중' : '현재 운반 중인 편지 없음'
+      card.onclick = () => animalDetail(id, korean, name, photo, active)
       grid.append(card)
     }
-    refreshAnimals()
   }
-
-  function refreshAnimals() {
-    for (const delivery of deliveries) {
-      const status = content.querySelector('[data-species="' + delivery.species + '"]')
-      const label = delivery.progress < 1 ? 'Delivering' : 'Delivered'
-      if (status && status.textContent !== label) status.textContent = label
-      const locate = content.querySelector('[data-locate="' + delivery.species + '"]')
-      if (locate) locate.hidden = delivery.progress >= 1
-    }
-    content.querySelectorAll('[data-species]:empty').forEach(status => { status.textContent = 'Discovered' })
-  }
-
-  function showHistory(parent, history, back) {
-    if (!history.length) {
-      const empty = document.createElement('p')
-      empty.className = 'mailbox-intro'
-      empty.textContent = 'No letters yet.'
-      parent.append(empty)
-    }
-    for (const letter of history) {
-      const row = button(letter.title + ' · ' + dates.format(new Date(letter.date)), () => mailbox.read(letter, back), 'history-row')
-      parent.append(row)
+  function animalDetail(id, korean, name, photo, active) {
+    content.innerHTML = '<button class="mailbox-back">‹ 동물</button><h2></h2><p class="mailbox-intro"></p><div class="species-photo species-detail-photo"><img alt=""></div><p class="species-status"></p>'
+    content.querySelector('.mailbox-back').onclick = animals
+    content.querySelector('h2').textContent = korean
+    content.querySelector('.mailbox-intro').textContent = name
+    content.querySelector('img').src = photo
+    content.querySelector('.species-status').textContent = active ? '편지 운반 중' : '현재 운반 중인 편지 없음'
+    if (active) {
+      const button = document.createElement('button')
+      button.className = 'mailbox-secondary'
+      button.textContent = '지도에서 현재 위치 보기'
+      button.onclick = () => focus(active.position)
+      content.append(button)
     }
   }
-
-  function animalDetail(animal, delivery, history) {
-    const [id, name, korean, speed, photo] = animal
-    content.innerHTML = `<h2>${name}</h2><p class="mailbox-intro">${korean} · Base speed ${speed} km/h</p>
-      <div class="species-photo species-detail-photo"><img src="${photo}" alt=""></div>
-      <p class="species-status" data-species="${id}"></p><h3>Delivery history</h3>`
-    content.prepend(button('‹ Animals', animals, 'mailbox-back'))
-    content.closest('#sheet').scrollTop = 0
-    if (delivery) {
-      const locate = button('Show current location', () => focus(delivery.position))
-      locate.dataset.locate = id
-      content.insertBefore(locate, content.querySelector('h3'))
-      const route = document.createElement('p')
-      route.className = 'mailbox-intro'
-      route.textContent = delivery.index ? 'Demo delivery · Daejeon → Gwangju' : 'Demo delivery · Seoul → Busan'
-      content.append(route)
+  async function friends() {
+    content.innerHTML = '<h2>친구</h2><p class="mailbox-intro">로컬 시연 계정</p><div class="circle-directory"></div><p class="mailbox-error" role="alert"></p>'
+    const list = content.querySelector('.circle-directory')
+    const role = document.createElement('label')
+    role.className = 'demo-role'
+    role.textContent = '시연 역할 '
+    const selector = document.createElement('select')
+    selector.onchange = () => {
+      localStorage.setItem('animal-demo-role', selector.value)
+      location.reload()
     }
-    if (history.length || !delivery) showHistory(content, history, () => animalDetail(animal, delivery, history))
-    refreshAnimals()
-  }
-
-  function friendHistory(index) {
-    return exchanged().filter(letter => letter.person === friends[index][0]).sort((a, b) => b.date.localeCompare(a.date))
-  }
-
-  function showFriends() {
-    content.innerHTML = `<h2>Friends</h2><p class="mailbox-intro">Good things travel slowly.</p>
-      <label class="circle-search"><span aria-hidden="true">⌕</span><input type="search" placeholder="Find a friend" aria-label="Find a friend"></label>
-      <div class="circle-heading"><h3>My Circle</h3><span></span></div>
-      <div class="circle-list"></div><div class="circle-directory"></div><p class="mailbox-error" role="alert"></p>`
-    const input = content.querySelector('input')
-    const list = content.querySelector('.circle-list')
-    const directory = content.querySelector('.circle-directory')
-    const count = content.querySelector('.circle-heading span')
-    function render() {
-      const query = input.value.trim().toLowerCase()
-      const matches = ([name, city]) => (name + ' ' + city).toLowerCase().includes(query)
-      count.textContent = circle.length + (circle.length === 1 ? ' friend' : ' friends')
-      list.replaceChildren(...circle.filter(index => matches(friends[index])).map(friendCard))
-      directory.replaceChildren()
-      for (const [index, friend] of friends.entries()) {
-        if (circle.includes(index) || !matches(friend)) continue
-        directory.append(button('Add ' + friend[0] + ' · ' + friend[1], () => {
-          const next = [...circle, index]
-          try {
-            localStorage.setItem(circleKey, JSON.stringify(next))
-            circle = next
-            render()
-          } catch { content.querySelector('[role=alert]').textContent = 'Could not save this friend.' }
-        }))
+    role.append(selector)
+    list.append(role)
+    try {
+      const [people, me, regions, roles] = await Promise.all([
+        json('/api/friends'), json('/api/me'), json('/api/regions'), json('/api/demo/people'),
+      ])
+      const names = new Map(regions.map(region => [region.code, region.full]))
+      for (const person of roles) {
+        const option = document.createElement('option')
+        option.value = person.id
+        option.textContent = person.name + ' · ' + (names.get(person.city) || place(person.city))
+        selector.append(option)
       }
-      if (!list.children.length && !directory.children.length) directory.textContent = 'No matching friends.'
+      selector.value = localStorage.getItem('animal-demo-role') || 'seoul'
+      const form = document.createElement('form')
+      form.className = 'mailbox-form region-form'
+      form.innerHTML = '<label>내 지역 검색<input name="query" type="search" placeholder="시·군·구·읍·면·동"></label><label>내 지역<select name="city" required></select></label><button class="mailbox-secondary" type="submit">내 지역 저장</button><p class="mailbox-error" role="alert"></p>'
+      const query = form.elements.query
+      const city = form.elements.city
+      query.value = names.get(me.profile.city) || ''
+      function matches() {
+        const term = query.value.trim()
+        city.replaceChildren()
+        const matched = term.length >= 2
+          ? regions.filter(region => region.full.includes(term)).slice(0, 40) : []
+        for (const region of matched) {
+          const option = document.createElement('option')
+          option.value = region.code
+          option.textContent = region.full
+          city.append(option)
+        }
+      }
+      query.oninput = matches
+      matches()
+      form.onsubmit = async event => {
+        event.preventDefault()
+        try {
+          await json('/api/me', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: me.profile.name, city: city.value }),
+          })
+          location.reload()
+        } catch (error) { form.querySelector('[role=alert]').textContent = error.message }
+      }
+      list.append(form)
+      for (const [index, friend] of people.entries()) {
+        const card = document.createElement('article')
+        card.className = 'collection-card friend-card'
+        const title = document.createElement('strong')
+        title.textContent = friend.name + ' · ' + (names.get(friend.city) || place(friend.city))
+        const button = document.createElement('button')
+        button.className = 'friend-write'
+        button.textContent = '편지 쓰기'
+        button.onclick = () => write(index)
+        card.append(title, button)
+        list.append(card)
+      }
+    } catch (error) {
+      content.querySelector('[role=alert]').textContent = error.message
     }
-    input.oninput = render
-    render()
   }
-
-  function friendCard(index) {
-    const [name, city, , , photo] = friends[index]
-    const history = friendHistory(index)
-    const card = document.createElement('article')
-    card.className = 'collection-card friend-card'
-    card.innerHTML = `<button class="friend-profile"><img src="${photo}" alt=""><span><strong>${name}</strong><small>${city}, South Korea</small></span><span aria-hidden="true">›</span></button>
-      <dl><div><dt>Letters exchanged</dt><dd>${history.length}</dd></div><div><dt>Last letter</dt><dd>${history.length ? dates.format(new Date(history[0].date)) : '—'}</dd></div></dl>`
-    card.querySelector('button').onclick = () => friendDetail(index)
-    card.append(button('Write a letter', () => write(index), 'friend-write'))
-    return card
-  }
-
-  function friendDetail(index) {
-    const [name, city, , coordinates, photo] = friends[index]
-    content.innerHTML = `<div class="friend-profile"><img src="${photo}" alt=""><span><h2>${name}</h2><small>${city}, South Korea</small></span></div><h3>Letters exchanged</h3>`
-    content.prepend(button('‹ Friends', showFriends, 'mailbox-back'))
-    content.closest('#sheet').scrollTop = 0
-    const heading = content.querySelector('h3')
-    const actions = document.createElement('div')
-    actions.className = 'circle-directory'
-    actions.append(button('Show city on map', () => focus(coordinates, city)), button('Write a letter', () => write(index), 'friend-write'))
-    heading.before(actions)
-    showHistory(content, friendHistory(index), () => friendDetail(index))
-  }
-
-  return { animals, friends: showFriends, refreshAnimals }
+  return { animals, friends, refreshAnimals: () => {} }
 }
