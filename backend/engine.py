@@ -55,12 +55,13 @@ def split_path(path, fraction):
     return path[:-1], path[-2:]
 
 
-def leg(a, b, species, path=None, virtual=False):
+def leg(a, b, species, path=None, virtual=False, *, long_haul=None):
     animal = ANIMALS[species]
     path = path or [a, b]
     km = sum(distance(x, y) for x, y in zip(path, path[1:]))
     # Same-city correspondence still uses a short local simulation leg.
-    left = max(.3, km) / ((650 if species == "bird" else 480) if virtual else animal["speed"])
+    long_haul = virtual if long_haul is None else long_haul
+    left = max(.3, km) / ((650 if species == "bird" else 480) if long_haul else animal["speed"])
     today = 0
     schedule = []
     while left > 1e-8:
@@ -74,14 +75,14 @@ def leg(a, b, species, path=None, virtual=False):
                              "moving": False})
             if nightly:
                 today = 0
-    return {"path": path, "species": species, "km": km, "virtual": virtual, "schedule": schedule,
+    return {"path": path, "species": species, "km": km, "virtual": virtual, "long_haul": long_haul, "schedule": schedule,
             "duration": sum(item["duration"] for item in schedule)}
 
 
-def routes(a, b, path=None, virtual=False):
+def routes(a, b, path=None, virtual=False, *, long_haul=None, minimum_duration=0):
     path = path or [a, b]
     direct = {"id": "direct", "label": "가상 장거리 이동" if virtual else "인계가 적은 경로",
-              "legs": [leg(a, b, "bird", path, virtual)],
+              "legs": [leg(a, b, "bird", path, virtual, long_haul=long_haul)],
               "delay": 0 if virtual else 4*HOUR if distance(a, b) > 2 else 0}
     if virtual or distance(a, b) <= 2:
         if not virtual:
@@ -95,11 +96,19 @@ def routes(a, b, path=None, virtual=False):
         options = [relay, direct]
     for species in DIRECT_SPECIES:
         options.append({"id": "direct_" + species, "label": ANIMALS[species]["name"] + " 직접 배달",
-                        "legs": [leg(a, b, species, path, virtual)], "delay": 0})
+                        "legs": [leg(a, b, species, path, virtual, long_haul=long_haul)], "delay": 0})
     for option in options:
         option["transfers"] = len(option["legs"])-1
-        option["duration"] = (sum(l["duration"] for l in option["legs"]) + option["delay"]
-                              + option["transfers"]*TRANSFER)
+        overhead = option["delay"] + option["transfers"]*TRANSFER
+        travel = sum(item["duration"] for item in option["legs"])
+        if travel + overhead < minimum_duration:
+            factor = (minimum_duration - overhead) / travel
+            for item in option["legs"]:
+                for part in item["schedule"]:
+                    part["duration"] *= factor
+                item["duration"] = sum(part["duration"] for part in item["schedule"])
+            travel = sum(item["duration"] for item in option["legs"])
+        option["duration"] = travel + overhead
     return options
 
 
@@ -158,7 +167,7 @@ def during_activity(schedule, ts, species):
 
 def start(m, ts):
     current = m["legs"][m["index"]]
-    if m["speed"] == 1 and not current.get("virtual"):
+    if m["speed"] == 1 and not current.get("long_haul", current.get("virtual")):
         schedule = during_activity(current["schedule"], ts, current["species"])
         current = {**current, "schedule": schedule, "duration": sum(p["duration"] for p in schedule)}
         m["legs"][m["index"]] = current
@@ -275,7 +284,8 @@ def recruit(m, now, species=None):
         raise ValueError("기존 운반 동물과 다른 동물을 선택해야 합니다.")
     a, b = m["incident"], m["legs"][-1]["path"][-1]
     path = m.pop("recovery_path", None) or [a, b]
-    legs = [leg(a, b, species, path, m["legs"][m["index"]].get("virtual", False))]
+    current = m["legs"][m["index"]]
+    legs = [leg(a, b, species, path, current.get("virtual", False), long_haul=current.get("long_haul"))]
     m.update(legs=legs, index=0)
     event(m, now, "다른 동물에게 편지 인계 · "+ANIMALS[old]["name"]+" → "+ANIMALS[legs[0]["species"]]["name"])
     start(m, now)

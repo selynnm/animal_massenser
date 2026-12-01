@@ -11,7 +11,15 @@ const status = mail => ({
 const envelope = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></svg>'
 const place = code => ({ seoul: '서울', daejeon: '대전', busan: '부산' })[code] || code
 
-export function createMailbox(content, json, onChanged) {
+const recordingLetters = new Map([
+  ['gimcheon', '경목님, 오늘 김천의 풍경은 어떤가요? 서울에서 안부를 보냅니다.'],
+  ['daejeon', '승용님, 대전까지 이 편지가 잘 도착했으면 좋겠어요. 오늘도 좋은 하루 보내세요.'],
+  ['jeju', '세린님, 서울에서 제주까지 안부를 보냅니다. 다음에 만나요.'],
+  ['ansan', '서영님, 안산에서도 좋은 하루 보내고 계신가요? 서울에서 안부 전해요.'],
+])
+const recordingRoutes = new Set(['direct_badger', 'direct_blackbear', 'direct_chipmunk', 'direct_otter', 'direct_raccoon'])
+
+export function createMailbox(content, json, onChanged, isDemo, isRecording) {
   let folder = 'all'
   let mails = []
   let me = null
@@ -148,6 +156,7 @@ export function createMailbox(content, json, onChanged) {
         </div>
         <label>배송 경로<select name="route" required></select></label>
         <label>편지 내용<textarea name="body" required rows="5" maxlength="1500"></textarea></label>
+        ${isDemo ? '<label class="mailbox-quick-demo"><input type="checkbox" name="quickDemo"> 빠른 시연 (2500배속)</label>' : ''}
         <p class="mailbox-intro">배송 위치와 시간은 실제 동물 GPS가 아닌 시뮬레이션입니다.</p>
         <p class="mailbox-error" role="alert"></p>
         <button class="mailbox-write" type="submit">편지 보내기</button>
@@ -162,20 +171,36 @@ export function createMailbox(content, json, onChanged) {
         json('/api/friends'), json('/api/me'), json('/api/regions'),
       ])
       const names = new Map(regions.map(region => [region.code, region.full]))
-      for (const friend of friends) {
+      const recording = isDemo && isRecording && me.id.split(':').at(-1) === 'seoul' && !parent
+      const recipients = recording
+        ? [...recordingLetters.keys()].map(id => friends.find(friend => friend.id === id)).filter(Boolean)
+        : friends
+      for (const friend of recipients) {
         const option = document.createElement('option')
         option.value = friend.id
         option.textContent = friend.name + ' · ' + (friend.city_label || names.get(friend.city) || place(friend.city))
         recipient.append(option)
       }
-      const customOption = document.createElement('option')
-      customOption.value = '__new__'
-      customOption.textContent = '+ 원하는 사람 직접 추가'
-      recipient.append(customOption)
-      if (friendIndex !== undefined) {
-        const byIndex = friends[Number(friendIndex)]
-        recipient.value = byIndex?.id || friendIndex
+      if (!recording) {
+        const customOption = document.createElement('option')
+        customOption.value = '__new__'
+        customOption.textContent = '+ 원하는 사람 직접 추가'
+        recipient.append(customOption)
       }
+      if (friendIndex !== undefined) {
+        const id = friends[Number(friendIndex)]?.id || friendIndex
+        if (!recording || recipients.some(friend => friend.id === id)) recipient.value = id
+      }
+      let previousExample = ''
+      function fillRecordingLetter() {
+        if (!recording) return
+        const body = form.elements.body
+        const example = recordingLetters.get(recipient.value) || ''
+        if (!body.value.trim() || body.value === previousExample) body.value = example
+        previousExample = example
+      }
+      if (recording) form.elements.quickDemo.checked = true
+      fillRecordingLetter()
       const samePlaces = content.querySelector('.same-region-places')
       const newRecipient = content.querySelector('.new-recipient')
       const regionQuery = form.elements.regionQuery
@@ -269,7 +294,9 @@ export function createMailbox(content, json, onChanged) {
           } catch (failure) { error.textContent = failure.message }
         }
       }
+      let routeRequest = 0
       async function routeOptions() {
+        const request = ++routeRequest
         route.replaceChildren()
         if (!recipient.value || recipient.value === '__new__') return
         if (sameRegion() && (!chosen.origin || !chosen.target)) {
@@ -281,17 +308,27 @@ export function createMailbox(content, json, onChanged) {
           params.set('origin_point', chosen.origin)
           params.set('target_point', chosen.target)
         }
-        const result = await json('/api/routes/' + encodeURIComponent(recipient.value) +
+        const selectedRecipient = recipient.value
+        const result = await json('/api/routes/' + encodeURIComponent(selectedRecipient) +
           (params.size ? '?' + params.toString() : ''))
+        if (request !== routeRequest || recipient.value !== selectedRecipient) return
         error.textContent = ''
-        for (const item of result.routes) {
+        const options = recording ? result.routes.filter(item => recordingRoutes.has(item.id))
+          .sort((a, b) => Math.abs(a.duration / 2500 - 35) - Math.abs(b.duration / 2500 - 35)) : result.routes
+        for (const item of options) {
           const option = document.createElement('option')
           option.value = item.id
-          option.textContent = item.label + ' · ' + item.animal + ' · 약 ' + Math.ceil(item.duration / 3600) + '시간'
+          const estimate = recording && form.elements.quickDemo.checked
+            ? Math.ceil(item.duration / 2500) + '초' : Math.ceil(item.duration / 3600) + '시간'
+          option.textContent = item.label + ' · ' + item.animal + ' · 약 ' + estimate
           route.append(option)
         }
       }
+      if (recording) form.elements.quickDemo.onchange = () => {
+        routeOptions().catch(failure => { error.textContent = failure.message })
+      }
       recipient.onchange = () => {
+        fillRecordingLetter()
         newRecipient.hidden = recipient.value !== '__new__'
         updatePlaces()
         routeOptions().catch(failure => { error.textContent = failure.message })
@@ -306,6 +343,7 @@ export function createMailbox(content, json, onChanged) {
         try {
           const data = { recipient: recipient.value, route: route.value,
             body: form.elements.body.value.trim(), parent: parent || null }
+          if (isDemo && form.elements.quickDemo?.checked) data.speed = 2500
           if (sameRegion()) {
             if (!chosen.origin || !chosen.target) throw new Error('출발·도착 장소를 각각 선택해 주세요.')
             data.origin_point = chosen.origin.split(',').map(Number)

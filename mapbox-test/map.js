@@ -23,6 +23,8 @@ async function json(url, options) {
 }
 
 async function drawMap() {
+  const recordingStart = new URLSearchParams(location.search).get('recording') === '1' ? Date.now() / 1000 : null
+  const visibleOnMap = mail => recordingStart === null || mail.created >= recordingStart
   const svg = d3.select('#map')
   const { projection, viewport, focus, showWorld } = await fixedMap(svg)
   const routeLayer = viewport.append('g')
@@ -32,12 +34,14 @@ async function drawMap() {
   const shade = document.getElementById('shade')
   const content = document.getElementById('sheet-content')
   const handle = document.getElementById('handle')
-  const mailbox = createMailbox(content, json, refresh)
+  const isDemo = (await json('/api/config')).mode === 'sqlite'
+  const mailbox = createMailbox(content, json, refresh, isDemo, recordingStart !== null)
   let deliveries = []
   let selectedId = null
   let showingReassignment = false
   let showingDiary = false
-  let isDemo = false
+  let refreshTimer
+  let refreshVersion = 0
   let currentTab = 'Map'
   const collections = createCollections(content, json, mailbox, deliveries, (position, city) => {
     if (position) { closeSheet(); focus(position, city) }
@@ -62,10 +66,10 @@ async function drawMap() {
     sheet.hidden = true
     shade.hidden = true
   }
-  function routePath(points) {
+  function routePath(points, bowRoute) {
     const parts = []
     let segment = []
-    for (const point of points) {
+    for (const point of points || []) {
       if (segment.length && Math.abs(point[0] - segment.at(-1)[0]) > 180) {
         if (segment.length > 1) parts.push(segment)
         segment = []
@@ -73,14 +77,24 @@ async function drawMap() {
       segment.push(point)
     }
     if (segment.length > 1) parts.push(segment)
-    return parts.map(part => d3.line().x(point => projection(point)[0]).y(point => projection(point)[1])(part)).join(' ')
+    return parts.map(part => {
+      const points = part.map(projection)
+      if (bowRoute || points.length === 2) {
+        const [x, y] = points[0]
+        const [endX, endY] = points.at(-1)
+        const dx = endX - x
+        const dy = endY - y
+        return `M${x},${y}Q${x + dx * .5 - dy * .16},${y + dy * .5 + dx * .16} ${endX},${endY}`
+      }
+      return d3.line().curve(d3.curveCatmullRom.alpha(.5))(points)
+    })
   }
   function paint() {
     routeLayer.selectAll('*').remove()
     animalLayer.selectAll('*').remove()
     const endpoints = []
     for (const [index, mail] of deliveries.entries()) {
-      if (mail.state === 'discarded') continue
+      if (mail.state === 'discarded' || !visibleOnMap(mail)) continue
       const color = index % 2 ? 'var(--route-pink)' : 'var(--route-lime)'
       if (mail.state !== 'delivered' && mail.originPosition) {
         endpoints.push({ id: mail.id + '-origin', point: mail.originPosition, color, destination: false })
@@ -88,13 +102,41 @@ async function drawMap() {
       if (mail.targetPosition) {
         endpoints.push({ id: mail.id + '-target', point: mail.targetPosition, color, destination: true })
       }
-      const paths = [...(mail.walked || []).map(item => item.path), ...(mail.remaining || [])]
-      for (const path of paths) {
-        if (!Array.isArray(path) || path.length < 2) continue
-        routeLayer.append('path').attr('class', 'route route-remaining').attr('d', routePath(path))
-          .attr('stroke', color).attr('opacity', .7)
+      const otherCity = mail.origin === 'jeju' ? mail.target : mail.target === 'jeju' ? mail.origin : null
+      const bowRoute = mail.virtual && otherCity && !/^g\d+$/.test(otherCity)
+      function drawRoute(path, className) {
+        if (mail.state === 'delivered') return []
+        return routePath(path, bowRoute).map(shape => routeLayer.append('path')
+          .attr('class', 'route ' + className).attr('d', shape)
+          .attr('stroke', color).node())
       }
-      const point = projection(mail.position)
+      for (const walked of mail.walked || []) drawRoute(walked.path, 'route-travelled')
+      let point = projection(mail.position)
+      for (const [legIndex, path] of (mail.remaining || []).entries()) {
+        const segments = drawRoute(path, 'route-remaining')
+        if (legIndex !== 0 || mail.state !== 'animal' || !(mail.legProgress > 0)) continue
+
+        const lengths = segments.map(segment => segment.getTotalLength())
+        let left = lengths.reduce((total, length) => total + length, 0) * Math.min(1, mail.legProgress)
+        for (const [index, segment] of segments.entries()) {
+          const length = lengths[index]
+          const covered = Math.min(length, left)
+          if (covered <= 0) break
+          const current = segment.getPointAtLength(covered)
+          point = [current.x, current.y]
+          const samples = Math.min(160, Math.max(2, Math.ceil(covered / 2)))
+          const travelled = covered === length ? segment.getAttribute('d') :
+            d3.line()(Array.from({ length: samples + 1 }, (_, step) => {
+              const p = segment.getPointAtLength(covered * step / samples)
+              return [p.x, p.y]
+            }))
+          routeLayer.append('path').attr('class', 'route route-travelled')
+            .attr('d', travelled).attr('stroke', color)
+          left -= covered
+        }
+      }
+      const animalMoving = mail.state === 'animal' && !mail.resting
+      if (!animalMoving && mail.state !== 'stranded' && mail.state !== 'delivered') continue
       if (!point) continue
       const marker = animalLayer.append('g').attr('class', 'animal-marker')
         .attr('transform', 'translate(' + point[0] + ',' + point[1] + ')')
@@ -110,7 +152,9 @@ async function drawMap() {
         marker.append('image').attr('href', image).attr('x', -37.5).attr('y', -44)
           .attr('width', 75).attr('height', 59)
       } else {
-        marker.append('circle').attr('r', 8).attr('fill', color).attr('stroke', '#fff').attr('stroke-width', 2)
+        const dot = marker.append('g').attr('class', 'endpoint-symbol')
+        dot.append('circle').attr('r', 14).attr('fill', 'transparent')
+        dot.append('circle').attr('r', 4).attr('fill', color).attr('stroke', '#fff').attr('stroke-width', 1.5)
       }
       marker.on('click', () => openDelivery(mail.id))
         .on('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openDelivery(mail.id) } })
@@ -136,12 +180,15 @@ async function drawMap() {
     }
   }
   async function refresh() {
+    clearTimeout(refreshTimer)
+    const version = ++refreshVersion
     try {
       const next = await json('/api/letters')
+      if (version !== refreshVersion) return
       deliveries.splice(0, deliveries.length, ...next.map(mail => ({
         ...mail, species: speciesByName[mail.animal],
       })))
-      if (deliveries.some(mail => mail.virtual) && !window.animalWorldShown) {
+      if (deliveries.some(mail => mail.virtual && visibleOnMap(mail)) && !window.animalWorldShown) {
         showWorld()
         window.animalWorldShown = true
       }
@@ -150,9 +197,16 @@ async function drawMap() {
       if (currentTab === 'Animals') collections.refreshAnimals()
       document.getElementById('error').hidden = true
     } catch (error) {
+      if (version !== refreshVersion) return
       const notice = document.getElementById('error')
       notice.textContent = error.message
       notice.hidden = false
+    } finally {
+      if (version === refreshVersion) {
+        const quickDelivery = isDemo && deliveries.some(mail => mail.speed > 1 &&
+          ['prepare', 'animal', 'transfer', 'car', 'recruit'].includes(mail.state))
+        refreshTimer = setTimeout(refresh, quickDelivery ? 1000 : 5000)
+      }
     }
   }
   function openDelivery(id) {
@@ -296,9 +350,7 @@ async function drawMap() {
     else collections.friends()
     showSheet()
   })
-  isDemo = (await json('/api/config')).mode === 'sqlite'
   await refresh()
-  setInterval(refresh, 5000)
 }
 
 drawMap().catch(error => {

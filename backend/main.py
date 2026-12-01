@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from engine import ANIMALS, CITIES, DEMO, ROUTE_IDS, TRANSFER, advance, create, distance, drop_letter, position, progress, recruit, routes, split_path, start
+from engine import ANIMALS, CITIES, DEMO, HOUR, ROUTE_IDS, TRANSFER, advance, create, distance, drop_letter, position, progress, recruit, routes, split_path, start
 
 ROOT = Path(__file__).resolve().parent
 
@@ -250,6 +250,7 @@ def snapshot(m, now):
     state = m["state"]
     pos = current["path"][0]
     resting = False
+    fraction = 0
     if state == "animal":
         fraction, resting = progress(current, (now-m["at"])*m["speed"])
         pos = position(current["path"], fraction)
@@ -261,10 +262,7 @@ def snapshot(m, now):
         pos = m["legs"][-1]["path"][-1]
     walked_km = sum(item["km"] for item in m.get("walked", []))
     remaining_km = sum(item["km"] for item in m["legs"][m["index"]:])
-    current_km = 0
-    if state == "animal":
-        fraction, _ = progress(current, (now-m["at"])*m["speed"])
-        current_km = current["km"] * fraction
+    current_km = current["km"] * fraction
     percent = 1 if state == "delivered" else ((walked_km + current_km) / max(.001, walked_km + remaining_km))
     eta = None
     if state in {"animal", "transfer", "prepare"}:
@@ -272,6 +270,7 @@ def snapshot(m, now):
         eta = m["end"]+(sum(i["duration"] for i in legs)+TRANSFER*(len(m["legs"])-m["index"]-1))/m["speed"]
     public = {k: v for k, v in m.items() if k not in {"legs", "age_seconds", "recovery_path"}}
     public.update(position=pos, resting=resting, eta=eta, progress=min(1, percent),
+                  legProgress=fraction,
                   origin_label=region_name(m["origin"]), target_label=region_name(m["target"]),
                   virtual=any(leg.get("virtual") for leg in m["legs"]),
                   originPosition=m["events"][0]["location"] if m.get("events") else m["legs"][0]["path"][0],
@@ -291,7 +290,7 @@ class Letter(BaseModel):
     recipient: str = Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_-]+$")
     body: str = Field(min_length=1, max_length=1500, pattern=r"(?s).*\S.*")
     route: Literal[ROUTE_IDS]
-    speed: Literal[1, 3600] = 1
+    speed: Literal[1, 2500] = 1
     parent: str | None = Field(default=None, max_length=32, pattern=r"^[a-f0-9]{32}$")
     origin_point: tuple[float, float] | None = None
     target_point: tuple[float, float] | None = None
@@ -524,6 +523,14 @@ def parse_point(value):
         raise HTTPException(422, "지점 좌표를 확인해 주세요.") from None
 
 
+def delivery_options(origin_code, target_code, path):
+    virtual = route_is_virtual(origin_code, target_code)
+    overseas = origin_code in GLOBAL_CITIES or target_code in GLOBAL_CITIES
+    # 서울에서 안산으로 보내는 기본 시연은 짧은 거리에도 이동을 충분히 보여준다.
+    minimum_duration = 8 * HOUR if MODE == "sqlite" and (origin_code, target_code) == ("seoul", "ansan") else 0
+    return routes(path[0], path[-1], path, virtual, long_haul=overseas, minimum_duration=minimum_duration)
+
+
 @app.get("/api/routes/{recipient}")
 def route_options(recipient: str, origin_point: str | None = None,
                   target_point: str | None = None, uid=Depends(identity)):
@@ -532,7 +539,7 @@ def route_options(recipient: str, origin_point: str | None = None,
     _, origin, target = receiver(uid, recipient)
     path = delivery_path(origin["city"], target["city"],
                          parse_point(origin_point), parse_point(target_point))
-    options = routes(path[0], path[-1], path, route_is_virtual(origin["city"], target["city"]))
+    options = delivery_options(origin["city"], target["city"], path)
     return {"recipient": named_profile(target), "routes": [dict({k: v for k, v in option.items() if k != "legs"},
                           animal=ANIMALS[option["legs"][0]["species"]]["name"]) for option in options]}
 
@@ -541,7 +548,7 @@ def route_options(recipient: str, origin_point: str | None = None,
 def send(form: Letter, uid=Depends(identity)):
     recipient, origin, target = receiver(uid, form.recipient)
     path = delivery_path(origin["city"], target["city"], form.origin_point, form.target_point)
-    options = routes(path[0], path[-1], path, route_is_virtual(origin["city"], target["city"]))
+    options = delivery_options(origin["city"], target["city"], path)
     option = next((o for o in options if o["id"] == form.route), None)
     if option is None:
         raise HTTPException(422, "선택한 배송 경로를 사용할 수 없습니다.")
@@ -550,8 +557,8 @@ def send(form: Letter, uid=Depends(identity)):
         if not parent or parent["sender"] != recipient or parent["receiver"] != uid or parent["state"] != "delivered":
             raise HTTPException(404, "답장할 편지를 찾을 수 없습니다.")
     now = time.time()
-    scenario = "drop" if random() < .15 else ""
     speed = form.speed if MODE == "sqlite" else 1
+    scenario = "drop" if speed == 1 and random() < .15 else ""
     mail = create(uuid4().hex, uid, recipient, origin["city"], target["city"], form.body.strip(),
                   option, scenario, speed, form.parent, now)
     if scenario:
