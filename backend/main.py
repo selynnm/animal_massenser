@@ -16,6 +16,7 @@ from uuid import uuid4
 from random import random
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -734,3 +735,12 @@ def add_friend(form: Friend, uid=Depends(identity)):
 
         update(store.db.transaction())
     return {"id": fid if MODE == "firebase" else form.code, **target}
+
+
+DEMO_BUILD = ROOT.parent / "dist"
+if (DEMO_BUILD / "mapbox-test" / "index.html").is_file():
+    @app.get("/", include_in_schema=False)
+    def demo_home():
+        return RedirectResponse("/mapbox-test/")
+
+    app.mount("/", StaticFiles(directory=DEMO_BUILD, html=True), name="demo")
