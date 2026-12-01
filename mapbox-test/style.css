@@ -80,6 +80,7 @@ html[data-theme=dark] .custom-cities{display:none}
 @media(prefers-reduced-motion:reduce){.endpoint-ripple{animation:none}}
 .theme-toggle{width:36px;height:36px;min-width:0;padding:0;border-radius:50%;font-size:17px}
 .camera-reset{top:calc(max(16px,env(safe-area-inset-top)) + 44px)}
+.map-scope{top:calc(max(16px,env(safe-area-inset-top)) + 88px);width:auto;min-width:48px;padding:0 9px;border-radius:18px;font-size:12px}
 html[data-theme=dark] .navigation{background:rgba(24,27,31,.88)}
 html[data-theme=dark] .navigation button{color:#dbe1e5}
 html[data-theme=dark] .navigation [aria-current] span{background:#3d2a52;color:#d7a7ff}

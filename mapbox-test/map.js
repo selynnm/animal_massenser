@@ -18,7 +18,9 @@ const stateLabel = mail => ({
 })[mail.state] || '배송 중'
 
 async function json(url, options) {
-  const role = localStorage.getItem('animal-demo-role') || 'seoul'
+  const savedRole = localStorage.getItem('animal-demo-role') || 'seoul'
+  const role = savedRole === 'seoul2' || savedRole === 'busan' ? 'seoul' : savedRole
+  if (role !== savedRole) localStorage.setItem('animal-demo-role', role)
   const response = await fetch(url, { credentials: 'same-origin', ...options,
     headers: { 'X-Demo-Role': role, ...(options?.headers || {}) } })
   const data = await response.json()
@@ -28,7 +30,7 @@ async function json(url, options) {
 
 async function drawMap() {
   const svg = d3.select('#map')
-  const { projection, viewport, focus } = await fixedMap(svg)
+  const { projection, viewport, focus, showWorld } = await fixedMap(svg)
   const routeLayer = viewport.append('g')
   const animalLayer = viewport.append('g')
   const sheet = document.getElementById('sheet')
@@ -66,7 +68,17 @@ async function drawMap() {
     shade.hidden = true
   }
   function routePath(points) {
-    return d3.line().x(point => projection(point)[0]).y(point => projection(point)[1])(points)
+    const parts = []
+    let segment = []
+    for (const point of points) {
+      if (segment.length && Math.abs(point[0] - segment.at(-1)[0]) > 180) {
+        if (segment.length > 1) parts.push(segment)
+        segment = []
+      }
+      segment.push(point)
+    }
+    if (segment.length > 1) parts.push(segment)
+    return parts.map(part => d3.line().x(point => projection(point)[0]).y(point => projection(point)[1])(part)).join(' ')
   }
   function paint() {
     routeLayer.selectAll('*').remove()
@@ -112,6 +124,10 @@ async function drawMap() {
       deliveries.splice(0, deliveries.length, ...next.map(mail => ({
         ...mail, species: speciesByName[mail.animal],
       })))
+      if (deliveries.some(mail => mail.virtual) && !window.animalWorldShown) {
+        showWorld()
+        window.animalWorldShown = true
+      }
       paint()
       if (currentTab === 'Mail') mailbox.refreshIfList()
       if (currentTab === 'Animals') collections.refreshAnimals()
@@ -148,10 +164,16 @@ async function drawMap() {
       <div class="delivery-actions"></div>`
     content.querySelector('h2').textContent = mail.animal
     content.querySelector('.delivery-status').textContent = stateLabel(mail)
-    content.querySelector('[data-origin]').textContent = place(mail.origin)
-    content.querySelector('[data-target]').textContent = place(mail.target)
+    content.querySelector('[data-origin]').textContent = mail.origin_label || place(mail.origin)
+    content.querySelector('[data-target]').textContent = mail.target_label || place(mail.target)
     content.querySelector('[data-eta]').textContent = stranded ? '재배정 후 계산' : when(mail.eta)
     content.querySelector('[data-state]').textContent = stateLabel(mail)
+    if (mail.virtual) {
+      const note = document.createElement('p')
+      note.className = 'mailbox-intro'
+      note.textContent = '해외·해상 구간의 경로와 시간은 가상 시뮬레이션입니다.'
+      content.querySelector('.delivery-metrics').after(note)
+    }
     content.querySelector('.delivery-track').style.setProperty('--delivery-progress', percent + '%')
     const actions = content.querySelector('.delivery-actions')
     if (stranded) {

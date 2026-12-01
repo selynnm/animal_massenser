@@ -64,7 +64,7 @@ export function createMailbox(content, json, onChanged) {
         <span class="mailbox-meta"><time></time><small></small></span>`
       button.querySelector('strong').textContent = sent
         ? mail.receiver_name + '에게 보낸 편지' : mail.sender_name + '에게 받은 편지'
-      button.querySelector('.mailbox-copy small').textContent = place(mail.origin) + ' → ' + place(mail.target) + ' · ' + mail.animal
+      button.querySelector('.mailbox-copy small').textContent = (mail.origin_label || place(mail.origin)) + ' → ' + (mail.target_label || place(mail.target)) + ' · ' + mail.animal
       button.querySelector('.mailbox-copy span').textContent = status(mail)
       button.querySelector('time').textContent = date(mail.created)
       button.querySelector('.mailbox-meta small').textContent = mail.state === 'stranded' ? '확인 필요' : ''
@@ -93,7 +93,7 @@ export function createMailbox(content, json, onChanged) {
     content.querySelector('h2').textContent = sent
       ? mail.receiver_name + '에게 보낸 편지' : mail.sender_name + '에게 받은 편지'
     content.querySelector('.mailbox-intro').textContent =
-      place(mail.origin) + ' → ' + place(mail.target) + ' · ' + status(mail) + ' · ' + date(mail.created)
+      (mail.origin_label || place(mail.origin)) + ' → ' + (mail.target_label || place(mail.target)) + ' · ' + status(mail) + ' · ' + date(mail.created)
     content.querySelector('.mailbox-body').textContent = mail.body || '편지가 폐기되었습니다.'
     const actions = content.querySelector('.mailbox-read-actions')
     if (!sent && mail.state === 'delivered') {
@@ -131,8 +131,10 @@ export function createMailbox(content, json, onChanged) {
         <div class="new-recipient region-form" hidden>
           <p class="mailbox-intro">이 브라우저에서 편지를 받을 시연 수신자를 추가합니다.</p>
           <label>이름<input name="recipientName" maxlength="30" placeholder="받는 사람 이름"></label>
+          <label>지역 범위<select name="locationMode"><option value="korea">한국 읍·면·동</option><option value="global">해외 도시</option></select></label>
           <label>지역 검색<input name="regionQuery" type="search" placeholder="예: 역삼동"></label>
-          <label>읍·면·동<select name="recipientCity"></select></label>
+          <label>배송 지역<select name="recipientCity"></select></label>
+          <small>해외 도시 데이터: <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a></small>
           <button class="mailbox-secondary" type="button" data-add-recipient>수신자 추가</button>
         </div>
         <div class="same-region-places" hidden>
@@ -163,7 +165,7 @@ export function createMailbox(content, json, onChanged) {
       for (const friend of friends) {
         const option = document.createElement('option')
         option.value = friend.id
-        option.textContent = friend.name + ' · ' + (names.get(friend.city) || place(friend.city))
+        option.textContent = friend.name + ' · ' + (friend.city_label || names.get(friend.city) || place(friend.city))
         recipient.append(option)
       }
       const customOption = document.createElement('option')
@@ -178,10 +180,25 @@ export function createMailbox(content, json, onChanged) {
       const newRecipient = content.querySelector('.new-recipient')
       const regionQuery = form.elements.regionQuery
       const recipientCity = form.elements.recipientCity
-      regionQuery.oninput = () => {
+      let citySearch = 0
+      regionQuery.oninput = async () => {
+        const search = ++citySearch
         recipientCity.replaceChildren()
         const term = regionQuery.value.trim()
         if (term.length < 2) return
+        if (form.elements.locationMode.value === 'global') {
+          try {
+            const cities = await json('/api/global/cities?query=' + encodeURIComponent(term))
+            if (search !== citySearch) return
+            for (const city of cities) {
+              const option = document.createElement('option')
+              option.value = city.id
+              option.textContent = city.name + ' · ' + city.country
+              recipientCity.append(option)
+            }
+          } catch (failure) { error.textContent = failure.message }
+          return
+        }
         for (const region of regions.filter(item => item.full.includes(term)).slice(0, 40)) {
           const option = document.createElement('option')
           option.value = region.code
@@ -189,11 +206,16 @@ export function createMailbox(content, json, onChanged) {
           recipientCity.append(option)
         }
       }
+      form.elements.locationMode.onchange = () => {
+        regionQuery.value = ''
+        regionQuery.placeholder = form.elements.locationMode.value === 'global' ? '예: Tokyo, Paris' : '예: 역삼동'
+        recipientCity.replaceChildren()
+      }
       form.querySelector('[data-add-recipient]').onclick = async () => {
         error.textContent = ''
         const name = form.elements.recipientName.value.trim()
         if (!name || !recipientCity.value) {
-          error.textContent = '받는 사람 이름과 읍·면·동을 선택해 주세요.'
+          error.textContent = '받는 사람 이름과 배송 지역을 선택해 주세요.'
           return
         }
         const button = form.querySelector('[data-add-recipient]')
@@ -206,7 +228,7 @@ export function createMailbox(content, json, onChanged) {
           friends.push(added)
           const option = document.createElement('option')
           option.value = added.id
-          option.textContent = added.name + ' · ' + (names.get(added.city) || added.city)
+          option.textContent = added.name + ' · ' + (added.city_label || names.get(added.city) || added.city)
           recipient.insertBefore(option, customOption)
           recipient.value = added.id
           newRecipient.hidden = true
@@ -216,7 +238,8 @@ export function createMailbox(content, json, onChanged) {
         finally { button.disabled = false }
       }
       const chosen = { origin: null, target: null }
-      const sameRegion = () => friends.find(friend => friend.id === recipient.value)?.city === me.profile.city
+      const sameRegion = () => !me.profile.city.startsWith('g') &&
+        friends.find(friend => friend.id === recipient.value)?.city === me.profile.city
       function updatePlaces() {
         samePlaces.hidden = !sameRegion()
         chosen.origin = null

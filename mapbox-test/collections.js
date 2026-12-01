@@ -55,19 +55,38 @@ export function createCollections(content, json, mailbox, deliveries, focus, wri
       for (const person of roles) {
         const option = document.createElement('option')
         option.value = person.id
-        option.textContent = person.name + ' · ' + (names.get(person.city) || place(person.city))
+        option.textContent = person.name + ' · ' + (person.city_label || names.get(person.city) || place(person.city))
         selector.append(option)
       }
       selector.value = localStorage.getItem('animal-demo-role') || 'seoul'
+      if (!selector.value) { selector.value = 'seoul'; localStorage.setItem('animal-demo-role', 'seoul') }
       const form = document.createElement('form')
       form.className = 'mailbox-form region-form'
-      form.innerHTML = '<label>내 지역 검색<input name="query" type="search" placeholder="시·군·구·읍·면·동"></label><label>내 지역<select name="city" required></select></label><button class="mailbox-secondary" type="submit">내 지역 저장</button><p class="mailbox-error" role="alert"></p>'
+      form.innerHTML = '<label>지역 범위<select name="locationMode"><option value="korea">한국 읍·면·동</option><option value="global">해외 도시</option></select></label><label>내 지역 검색<input name="query" type="search" placeholder="시·군·구·읍·면·동"></label><label>내 지역<select name="city" required></select></label><small>해외 도시 데이터: <a href="https://www.geonames.org/" target="_blank" rel="noopener noreferrer">GeoNames</a></small><button class="mailbox-secondary" type="submit">내 지역 저장</button><p class="mailbox-error" role="alert"></p>'
       const query = form.elements.query
       const city = form.elements.city
-      query.value = names.get(me.profile.city) || ''
-      function matches() {
+      form.elements.locationMode.value = me.profile.city.startsWith('g') ? 'global' : 'korea'
+      query.value = names.get(me.profile.city) || (me.profile.city.startsWith('g') ? me.profile.city_label.split(' · ')[0] : '')
+      let searchId = 0
+      async function matches() {
+        const search = ++searchId
         const term = query.value.trim()
         city.replaceChildren()
+        if (form.elements.locationMode.value === 'global') {
+          if (term.length < 2) return
+          try {
+            const matches = await json('/api/global/cities?query=' + encodeURIComponent(term))
+            if (search !== searchId) return
+            for (const item of matches) {
+              const option = document.createElement('option')
+              option.value = item.id
+              option.textContent = item.name + ' · ' + item.country
+              city.append(option)
+            }
+            if ([...city.options].some(item => item.value === me.profile.city)) city.value = me.profile.city
+          } catch (failure) { form.querySelector('[role=alert]').textContent = failure.message }
+          return
+        }
         const matched = term.length >= 2
           ? regions.filter(region => region.full.includes(term)).slice(0, 40) : []
         for (const region of matched) {
@@ -78,6 +97,11 @@ export function createCollections(content, json, mailbox, deliveries, focus, wri
         }
       }
       query.oninput = matches
+      form.elements.locationMode.onchange = () => {
+        query.value = ''
+        query.placeholder = form.elements.locationMode.value === 'global' ? '예: Tokyo, Paris' : '시·군·구·읍·면·동'
+        city.replaceChildren()
+      }
       matches()
       form.onsubmit = async event => {
         event.preventDefault()
@@ -94,7 +118,7 @@ export function createCollections(content, json, mailbox, deliveries, focus, wri
         const card = document.createElement('article')
         card.className = 'collection-card friend-card'
         const title = document.createElement('strong')
-        title.textContent = friend.name + ' · ' + (names.get(friend.city) || place(friend.city))
+        title.textContent = friend.name + ' · ' + (friend.city_label || names.get(friend.city) || place(friend.city))
         const button = document.createElement('button')
         button.className = 'friend-write'
         button.textContent = '편지 쓰기'

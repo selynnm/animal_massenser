@@ -3,6 +3,7 @@ import * as mapboxgl from '../frontend/node_modules/mapbox-gl/dist/esm/mapbox-gl
 import '../frontend/node_modules/mapbox-gl/dist/mapbox-gl.css'
 
 const initialCamera = { center: [127.85, 36.2], zoom: 6.55 }
+const worldCamera = { center: [20, 22], zoom: 1.1 }
 
 export async function fixedMap(svg) {
   const accessToken = import.meta.env.MAPBOX_ACCESS_TOKEN?.trim()
@@ -19,7 +20,16 @@ export async function fixedMap(svg) {
     attributionControl: true, renderWorldCopies: false,
   })
   map.touchZoomRotate.disableRotation()
-  document.getElementById('reset-camera').onclick = () => map.jumpTo(initialCamera)
+  let world = false
+  const scope = document.getElementById('map-scope')
+  const showScope = value => {
+    world = value
+    scope.textContent = world ? '한국' : '세계'
+    scope.setAttribute('aria-label', world ? 'Switch to Korea map' : 'Switch to world map')
+    map.jumpTo(world ? worldCamera : initialCamera)
+  }
+  scope.onclick = () => showScope(!world)
+  document.getElementById('reset-camera').onclick = () => map.jumpTo(world ? worldCamera : initialCamera)
   const button = document.getElementById('theme-toggle')
   button.hidden = !custom
   let pendingCamera
@@ -87,7 +97,7 @@ export async function fixedMap(svg) {
   })
   let cityPopup
   return {
-    viewport, projection:project,
+    viewport, projection:project, showWorld: () => showScope(true),
     focus(coordinates, city) {
       cityPopup?.remove()
       map.jumpTo({center: coordinates})

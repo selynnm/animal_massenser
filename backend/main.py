@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -39,6 +40,11 @@ def setting(name):
 
 REGIONS = json.loads((ROOT/"regions.json").read_text(encoding="utf-8"))
 REGION_BY_CODE = {region["code"]: region for region in REGIONS}
+COUNTRIES = json.loads((ROOT/"global_countries.json").read_text(encoding="utf-8-sig"))
+GLOBAL_CITIES = {"g" + str(row[0]): {"id": "g" + str(row[0]), "name": row[1],
+                 "ascii": row[2], "point": [row[3], row[4]],
+                 "country": COUNTRIES.get(row[5], row[5]), "country_code": row[5],
+                 "population": row[6]} for row in json.loads((ROOT/"global_cities.json").read_text(encoding="utf-8-sig"))}
 MODE = setting("ANIMAL_STORAGE") or "sqlite"
 API_KEY = setting("ANIMAL_FIREBASE_API_KEY")
 PROJECT = setting("GOOGLE_CLOUD_PROJECT")
@@ -218,7 +224,9 @@ def identity(request: Request):
 def profile(uid):
     if MODE == "firebase":
         return store.get("profile", uid)
-    return store.get("profile", uid) or DEMO.get(uid.split(":")[-1])
+    role = uid.split(":")[-1]
+    saved = store.get("profile", uid)
+    return {**saved, "name": DEMO[role]["name"]} if saved and role in DEMO else saved or DEMO.get(role)
 
 
 def participant(m, uid, sender_only=False):
@@ -227,7 +235,14 @@ def participant(m, uid, sender_only=False):
 
 
 def region_name(code):
+    if code in GLOBAL_CITIES:
+        city = GLOBAL_CITIES[code]
+        return city["name"] + " · " + city["country"]
     return REGION_BY_CODE[code]["full"] if code in REGION_BY_CODE else CITIES.get(code, (code,))[0]
+
+
+def named_profile(data):
+    return {**data, "city_label": region_name(data["city"])} if data else data
 
 
 def snapshot(m, now):
@@ -257,6 +272,8 @@ def snapshot(m, now):
         eta = m["end"]+(sum(i["duration"] for i in legs)+TRANSFER*(len(m["legs"])-m["index"]-1))/m["speed"]
     public = {k: v for k, v in m.items() if k not in {"legs", "age_seconds", "recovery_path"}}
     public.update(position=pos, resting=resting, eta=eta, progress=min(1, percent),
+                  origin_label=region_name(m["origin"]), target_label=region_name(m["target"]),
+                  virtual=any(leg.get("virtual") for leg in m["legs"]),
                   animal=ANIMALS[current["species"]]["name"],
                   remaining=[leg["path"] for leg in m["legs"][m["index"]:] if state not in {"delivered", "discarded"}],
                   remainingSpecies=[ANIMALS[leg["species"]]["name"] for leg in m["legs"][m["index"]:] if state not in {"delivered", "discarded"}])
@@ -265,7 +282,7 @@ def snapshot(m, now):
 
 class Profile(BaseModel):
     name: str = Field(min_length=1, max_length=30, pattern=r".*\S.*")
-    city: str = Field(pattern=r"^[0-9]{10}$")
+    city: str = Field(pattern=r"^(?:[0-9]{10}|g[0-9]{1,12})$")
 
 
 class Letter(BaseModel):
@@ -292,6 +309,17 @@ def regions():
     return REGIONS
 
 
+@app.get("/api/global/cities")
+def search_global_cities(query: str, uid=Depends(identity)):
+    term = query.strip().casefold()
+    if len(term) < 2 or len(term) > 60:
+        return []
+    matches = [city for city in GLOBAL_CITIES.values()
+               if term in city["name"].casefold() or term in city["ascii"].casefold()]
+    matches.sort(key=lambda city: (-city["population"], city["name"]))
+    return [{key: city[key] for key in ("id", "name", "country")} for city in matches[:30]]
+
+
 @app.get("/api/integrations")
 def integrations():
     return {"maps": bool(setting("MAPBOX_ACCESS_TOKEN")),
@@ -301,13 +329,13 @@ def integrations():
 
 @app.get("/api/me")
 def me(uid=Depends(identity)):
-    return {"id": uid, "profile": profile(uid)}
+    return {"id": uid, "profile": named_profile(profile(uid))}
 
 
 @app.put("/api/me")
 def update_profile(form: Profile, uid=Depends(identity)):
-    if form.city not in REGION_BY_CODE:
-        raise HTTPException(422, "현재 사용 가능한 읍·면·동을 선택해 주세요.")
+    if form.city not in REGION_BY_CODE and form.city not in GLOBAL_CITIES:
+        raise HTTPException(422, "현재 사용 가능한 읍·면·동 또는 해외 도시를 선택해 주세요.")
     store.put("profile", uid, {"name": form.name.strip(), "city": form.city})
     return me(uid)
 
@@ -407,6 +435,32 @@ def check_point(point, code):
     return point
 
 
+def global_path(origin, target):
+    """Great-circle display points; international travel is explicitly simulated."""
+    lon1, lat1 = map(math.radians, origin)
+    lon2, lat2 = map(math.radians, target)
+    a = [math.cos(lat1)*math.cos(lon1), math.cos(lat1)*math.sin(lon1), math.sin(lat1)]
+    b = [math.cos(lat2)*math.cos(lon2), math.cos(lat2)*math.sin(lon2), math.sin(lat2)]
+    angle = math.acos(max(-1, min(1, sum(x*y for x, y in zip(a, b)))))
+    if angle < 1e-8:
+        return [list(origin), [origin[0]+.01, origin[1]+.01]]
+    count = max(2, min(100, math.ceil(distance(origin, target)/150)))
+    result = []
+    for index in range(count+1):
+        t = index/count
+        x, y, z = [math.sin((1-t)*angle)/math.sin(angle)*v +
+                   math.sin(t*angle)/math.sin(angle)*w for v, w in zip(a, b)]
+        result.append([math.degrees(math.atan2(y, x)),
+                       math.degrees(math.atan2(z, math.hypot(x, y)))])
+    result[0], result[-1] = list(origin), list(target)
+    return result
+
+
+def route_is_virtual(origin_code, target_code):
+    return (origin_code in GLOBAL_CITIES or target_code in GLOBAL_CITIES or
+            (origin_code == "jeju") != (target_code == "jeju"))
+
+
 @app.get("/api/places")
 def places(code: str, query: str, uid=Depends(identity)):
     if code not in REGION_BY_CODE and code not in CITIES:
@@ -428,6 +482,12 @@ def places(code: str, query: str, uid=Depends(identity)):
 
 @lru_cache(maxsize=256)
 def delivery_path(origin_code, target_code, origin_point=None, target_point=None):
+    if route_is_virtual(origin_code, target_code):
+        def point(code):
+            if code in GLOBAL_CITIES:
+                return GLOBAL_CITIES[code]["point"]
+            return CITIES[code][1] if code in CITIES else geocode(region_name(code))
+        return global_path(point(origin_code), point(target_code))
     same = origin_code == target_code
     if same:
         origin = check_point(origin_point, origin_code)
@@ -471,8 +531,8 @@ def route_options(recipient: str, origin_point: str | None = None,
     _, origin, target = receiver(uid, recipient)
     path = delivery_path(origin["city"], target["city"],
                          parse_point(origin_point), parse_point(target_point))
-    options = routes(path[0], path[-1], path)
-    return {"recipient": target, "routes": [dict({k: v for k, v in option.items() if k != "legs"},
+    options = routes(path[0], path[-1], path, route_is_virtual(origin["city"], target["city"]))
+    return {"recipient": named_profile(target), "routes": [dict({k: v for k, v in option.items() if k != "legs"},
                           animal=ANIMALS[option["legs"][0]["species"]]["name"]) for option in options]}
 
 
@@ -480,7 +540,7 @@ def route_options(recipient: str, origin_point: str | None = None,
 def send(form: Letter, uid=Depends(identity)):
     recipient, origin, target = receiver(uid, form.recipient)
     path = delivery_path(origin["city"], target["city"], form.origin_point, form.target_point)
-    options = routes(path[0], path[-1], path)
+    options = routes(path[0], path[-1], path, route_is_virtual(origin["city"], target["city"]))
     option = next((o for o in options if o["id"] == form.route), None)
     if option is None:
         raise HTTPException(422, "선택한 배송 경로를 사용할 수 없습니다.")
@@ -613,23 +673,23 @@ def demo_people(uid=Depends(identity)):
     if MODE != "sqlite":
         raise HTTPException(404, "로컬 시연에서만 사용할 수 있습니다.")
     cookie = uid.split(":")[0]
-    fixed = [{"id": role, **profile(cookie + ":" + role)} for role in DEMO]
-    return fixed + store.demo_profiles(cookie)
+    fixed = [{"id": role, **named_profile(profile(cookie + ":" + role))} for role in DEMO]
+    return fixed + [{**item, "city_label": region_name(item["city"])} for item in store.demo_profiles(cookie)]
 
 
 @app.post("/api/demo/recipients", status_code=201)
 def create_demo_recipient(form: Profile, uid=Depends(identity)):
     if MODE != "sqlite":
         raise HTTPException(404, "로컬 시연에서만 사용할 수 있습니다.")
-    if form.city not in REGION_BY_CODE:
-        raise HTTPException(422, "받는 사람의 읍·면·동을 선택해 주세요.")
+    if form.city not in REGION_BY_CODE and form.city not in GLOBAL_CITIES:
+        raise HTTPException(422, "받는 사람의 읍·면·동 또는 해외 도시를 선택해 주세요.")
     cookie = uid.split(":")[0]
     if len(store.demo_profiles(cookie)) >= 100:
         raise HTTPException(409, "시연 수신자는 100명까지 추가할 수 있습니다.")
     role = "custom_" + uuid4().hex
     data = {"name": form.name.strip(), "city": form.city}
     store.put("profile", cookie + ":" + role, data)
-    return {"id": role, **data}
+    return {"id": role, **named_profile(data)}
 
 
 @app.get("/api/friends")
@@ -637,11 +697,12 @@ def friends(uid=Depends(identity)):
     if MODE == "sqlite":
         cookie = uid.split(":")[0]
         current = uid.split(":")[-1]
-        fixed = [{"id": role, **profile(cookie + ":" + role)}
+        fixed = [{"id": role, **named_profile(profile(cookie + ":" + role))}
                  for role in DEMO if role != current]
-        return fixed + [item for item in store.demo_profiles(cookie) if item["id"] != current]
+        return fixed + [{**item, "city_label": region_name(item["city"])} for item in store.demo_profiles(cookie)
+                        if item["id"] != current]
     ids = (store.get("friends", uid) or {}).get("ids", [])
-    return [{"id": fid, **data} for fid in ids if (data := profile(fid))]
+    return [{"id": fid, **named_profile(data)} for fid in ids if (data := profile(fid))]
 
 
 class Friend(BaseModel):
